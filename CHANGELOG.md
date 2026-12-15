@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- `confident_contact_count(...)` and `Interface.confident_contacts(...)` now coerce string `direction` (`"ab"`, `"ba"`, `"min"`, `"mean"`, `"max"`) and `geometry` (`"interactome3d"`, `"representative_atom"`) arguments to their enum values and raise `ValueError` on unknown settings or `NaN` `pae_cutoff`. Previously `is`-identity checks caused string arguments such as `direction="ab"` or `geometry="representative_atom"` to fall through silently to `MEAN` and `INTERACTOME3D`, respectively, and `confident_contact_count` rejected generator `pairs`.
+
+### Added
+- Original-CCC reference validation (`scripts/validate_original_ccc.py`, `test/fixtures/original_ccc_reference.json`, and `test/test_original_ccc_reference.py`) against CCSB-DFCI's Interactome3D/`rosa` `contacts` binary and Lambourne *et al.*'s released `alphafold_multimer_utils.py` and `AlphaFold_confidence_YeRI.tsv` (`10.5281/zenodo.18601049`): exact residue-contact sets and CCC values across 60 deposited `YeRI` dimers (4,778 contacts), CCSB's `MVK_MVK` fixture, and all 49 bundled AF2 (relaxed and unrelaxed), AF3, AF3x, and Boltz-2 fixture interfaces.
+
 ## 1.4.5 - 2026-11-02
 
 ### Fixed

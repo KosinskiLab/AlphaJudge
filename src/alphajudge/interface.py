@@ -219,8 +219,8 @@ class Interface:
     def confident_contacts(
         self,
         pae_cutoff: float = DEFAULT_PAE_CUTOFF,
-        geometry: ContactGeometry = ContactGeometry.INTERACTOME3D,
-        direction: PaeDirection = PaeDirection.AB,
+        geometry: ContactGeometry | str = ContactGeometry.INTERACTOME3D,
+        direction: PaeDirection | str = PaeDirection.AB,
         inclusive: bool = False,
     ) -> int:
         """Confident contact count (CCC).
@@ -231,9 +231,18 @@ class Interface:
         are the published ones (Interactome3D contacts, PAE < 4 A, scored in
         the chain1 -> chain2 direction only).
         """
+        resolved_geom = ContactGeometry(geometry)
+        resolved_dir = PaeDirection(direction)
         if not self.chain1 or not self.chain2:
-            return 0
-        if geometry is ContactGeometry.REPRESENTATIVE_ATOM:
+            return confident_contact_count(
+                (),
+                self._pae,
+                self._rim,
+                pae_cutoff=pae_cutoff,
+                direction=resolved_dir,
+                inclusive=inclusive,
+            )
+        if resolved_geom is ContactGeometry.REPRESENTATIVE_ATOM:
             pairs = {
                 (r1, r2) if r1.get_parent().id == self._cid1_id else (r2, r1)
                 for r1, r2 in self._pairs
@@ -245,7 +254,7 @@ class Interface:
             self._pae,
             self._rim,
             pae_cutoff=pae_cutoff,
-            direction=direction,
+            direction=resolved_dir,
             inclusive=inclusive,
         )
 

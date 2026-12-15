@@ -1,0 +1,1086 @@
+{
+  "external_yeri_validation": {
+    "n_pairs_checked": 60,
+    "n_published_tsv_matched": 60,
+    "n_rosa_byte_exact": 60,
+    "total_contacts": 4778
+  },
+  "generated_by": "scripts/validate_original_ccc.py",
+  "references": [
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "c03b4f02c77c0f62fc10609d3be09be24fa24413a2504d8e46e9c3b370bf5100",
+      "contact_types": {
+        "clash": 23,
+        "hb": 17,
+        "sb": 71,
+        "vdw": 29
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__relaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 140,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "e9310e4eb8c6964256ffc389c8411273e928cf6429b747aa76f27bee967979fd",
+      "contact_types": {
+        "clash": 57,
+        "hb": 35,
+        "sb": 148,
+        "vdw": 56
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__relaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 296,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "e6b3bcf9f63df8b77cf542d4fdba7e32ada8fd4ad6e93dfc42800b3c2ecd19ac",
+      "contact_types": {
+        "clash": 14,
+        "hb": 7,
+        "sb": 24,
+        "vdw": 25
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__relaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 70,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "46a3dce9b7451e23c8bf6399210a4d7895d171c10570e34d470d37ff76c83b90",
+      "contact_types": {
+        "clash": 8,
+        "hb": 10,
+        "sb": 43,
+        "vdw": 9
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__relaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 70,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "ae355368c0c01f8e13a98489db4781b27cb77fe3b1d536a4950d8bd203ef1661",
+      "contact_types": {
+        "clash": 28,
+        "hb": 16,
+        "sb": 68,
+        "vdw": 34
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__relaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 146,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "c03b4f02c77c0f62fc10609d3be09be24fa24413a2504d8e46e9c3b370bf5100",
+      "contact_types": {
+        "clash": 23,
+        "hb": 17,
+        "sb": 71,
+        "vdw": 29
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__unrelaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 140,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "e9310e4eb8c6964256ffc389c8411273e928cf6429b747aa76f27bee967979fd",
+      "contact_types": {
+        "clash": 57,
+        "hb": 35,
+        "sb": 148,
+        "vdw": 56
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__unrelaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 296,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "e6b3bcf9f63df8b77cf542d4fdba7e32ada8fd4ad6e93dfc42800b3c2ecd19ac",
+      "contact_types": {
+        "clash": 14,
+        "hb": 7,
+        "sb": 24,
+        "vdw": 25
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__unrelaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 70,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "46a3dce9b7451e23c8bf6399210a4d7895d171c10570e34d470d37ff76c83b90",
+      "contact_types": {
+        "clash": 8,
+        "hb": 10,
+        "sb": 43,
+        "vdw": 9
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__unrelaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 70,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "ae355368c0c01f8e13a98489db4781b27cb77fe3b1d536a4950d8bd203ef1661",
+      "contact_types": {
+        "clash": 28,
+        "hb": 16,
+        "sb": 68,
+        "vdw": 34
+      },
+      "id": "test_data__af2__pos_dimers__Q13148_plus_Q92900__unrelaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 146,
+      "run_dir": "test_data/af2/pos_dimers/Q13148+Q92900",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 26,
+      "ccc_lt_4A": 23,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "85b63c62837757a77847c92564baf6ae2347207a2f6549074450ba418c72ba19",
+      "contact_types": {
+        "clash": 36,
+        "hb": 19,
+        "sb": 93,
+        "vdw": 60
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__relaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 208,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "5650a2e17a31f3eeafe569ecb0dabc61de082ee9e5005e3b41fbb802190ed5e6",
+      "contact_types": {
+        "clash": 16,
+        "hb": 6,
+        "sb": 51,
+        "vdw": 47
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__relaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 120,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 3,
+      "ccc_lt_4A": 3,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "e3a522275b93ff7934bb135aac6037a3a554c945a0c5c3d928be380f8ec4bd7b",
+      "contact_types": {
+        "clash": 41,
+        "hb": 39,
+        "sb": 93,
+        "vdw": 59
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__relaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 232,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 14,
+      "ccc_lt_4A": 10,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "f4c6e949ea5e0be0f01bb6123797b7efee700da32d87800c5ced5c7d6de7bb4b",
+      "contact_types": {
+        "clash": 5,
+        "hb": 5,
+        "sb": 33,
+        "vdw": 30
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__relaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 73,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "8d19f3b1636546f2c9b6b2e79dfbe4f5f8f494620c48e6755e1d728f533c27b3",
+      "contact_types": {
+        "clash": 2,
+        "hb": 5,
+        "sb": 17,
+        "vdw": 32
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__relaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 56,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 26,
+      "ccc_lt_4A": 23,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "85b63c62837757a77847c92564baf6ae2347207a2f6549074450ba418c72ba19",
+      "contact_types": {
+        "clash": 36,
+        "hb": 19,
+        "sb": 93,
+        "vdw": 60
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__unrelaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 208,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "5650a2e17a31f3eeafe569ecb0dabc61de082ee9e5005e3b41fbb802190ed5e6",
+      "contact_types": {
+        "clash": 16,
+        "hb": 6,
+        "sb": 51,
+        "vdw": 47
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__unrelaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 120,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 3,
+      "ccc_lt_4A": 3,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "e3a522275b93ff7934bb135aac6037a3a554c945a0c5c3d928be380f8ec4bd7b",
+      "contact_types": {
+        "clash": 41,
+        "hb": 39,
+        "sb": 93,
+        "vdw": 59
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__unrelaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 232,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 14,
+      "ccc_lt_4A": 10,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "f4c6e949ea5e0be0f01bb6123797b7efee700da32d87800c5ced5c7d6de7bb4b",
+      "contact_types": {
+        "clash": 5,
+        "hb": 5,
+        "sb": 33,
+        "vdw": 30
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__unrelaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 73,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "8d19f3b1636546f2c9b6b2e79dfbe4f5f8f494620c48e6755e1d728f533c27b3",
+      "contact_types": {
+        "clash": 2,
+        "hb": 5,
+        "sb": 17,
+        "vdw": 32
+      },
+      "id": "test_data__af2__pos_dimers__Q9BUL8_plus_Q13033__unrelaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 56,
+      "run_dir": "test_data/af2/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "c4c38b90b9265345c4452a398c68f6a24e561956f7e99be1952e5e17f4f8cfc5",
+      "contact_types": {
+        "clash": 103,
+        "hb": 62,
+        "sb": 268,
+        "vdw": 82
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__relaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 515,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "80a59d768d47804c2caa4b1aa1a5704c385934c4037d2d95dadd1070573df3d4",
+      "contact_types": {
+        "clash": 138,
+        "hb": 67,
+        "sb": 341,
+        "vdw": 108
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__relaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 654,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "e5b75791943f8674ad8d5aba45c1f0346f7af869adc6cd546a581cc3faadc152",
+      "contact_types": {
+        "clash": 73,
+        "hb": 54,
+        "sb": 206,
+        "vdw": 81
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__relaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 414,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "5e0faee40c7e42367bcad21554d73f039c28affb0499ee19cbddf3401e0a7218",
+      "contact_types": {
+        "clash": 125,
+        "hb": 83,
+        "sb": 311,
+        "vdw": 107
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__relaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 626,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "fcf3ae98347d59ba932099d2afd85e81612ef911d260c9d0c4118157baad6803",
+      "contact_types": {
+        "clash": 133,
+        "hb": 79,
+        "sb": 323,
+        "vdw": 133
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__relaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 668,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "8",
+        "9"
+      ],
+      "contact_pairs_sha256": "c4c38b90b9265345c4452a398c68f6a24e561956f7e99be1952e5e17f4f8cfc5",
+      "contact_types": {
+        "clash": 103,
+        "hb": 62,
+        "sb": 268,
+        "vdw": 82
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__unrelaxed__model_3_multimer_v3_pred_0__8_9",
+      "interface": "8_9",
+      "model": "model_3_multimer_v3_pred_0",
+      "n_contacts": 515,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "80a59d768d47804c2caa4b1aa1a5704c385934c4037d2d95dadd1070573df3d4",
+      "contact_types": {
+        "clash": 138,
+        "hb": 67,
+        "sb": 341,
+        "vdw": 108
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__unrelaxed__model_1_multimer_v3_pred_0__A_B",
+      "interface": "A_B",
+      "model": "model_1_multimer_v3_pred_0",
+      "n_contacts": 654,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "7",
+        "8"
+      ],
+      "contact_pairs_sha256": "e5b75791943f8674ad8d5aba45c1f0346f7af869adc6cd546a581cc3faadc152",
+      "contact_types": {
+        "clash": 73,
+        "hb": 54,
+        "sb": 206,
+        "vdw": 81
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__unrelaxed__model_4_multimer_v3_pred_0__7_8",
+      "interface": "7_8",
+      "model": "model_4_multimer_v3_pred_0",
+      "n_contacts": 414,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "9",
+        "A"
+      ],
+      "contact_pairs_sha256": "5e0faee40c7e42367bcad21554d73f039c28affb0499ee19cbddf3401e0a7218",
+      "contact_types": {
+        "clash": 125,
+        "hb": 83,
+        "sb": 311,
+        "vdw": 107
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__unrelaxed__model_2_multimer_v3_pred_0__9_A",
+      "interface": "9_A",
+      "model": "model_2_multimer_v3_pred_0",
+      "n_contacts": 626,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af2",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "6",
+        "7"
+      ],
+      "contact_pairs_sha256": "fcf3ae98347d59ba932099d2afd85e81612ef911d260c9d0c4118157baad6803",
+      "contact_types": {
+        "clash": 133,
+        "hb": 79,
+        "sb": 323,
+        "vdw": 133
+      },
+      "id": "test_data__af2__neg_dimers__Q14974_plus_Q13033__unrelaxed__model_5_multimer_v3_pred_0__6_7",
+      "interface": "6_7",
+      "model": "model_5_multimer_v3_pred_0",
+      "n_contacts": 668,
+      "run_dir": "test_data/af2/neg_dimers/Q14974+Q13033",
+      "structure_preference": "unrelaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "be0509e8775b0290c7b7dd74d198bf33abd3646918dfe7f4a242c68ea4616616",
+      "contact_types": {
+        "clash": 1,
+        "hb": 22,
+        "sb": 89,
+        "vdw": 80
+      },
+      "id": "test_data__af3__pos_dimers__Q13148_plus_Q92900__relaxed__seed-19698302_sample-1__A_B",
+      "interface": "A_B",
+      "model": "seed-19698302_sample-1",
+      "n_contacts": 192,
+      "run_dir": "test_data/af3/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "759d7fbdf676d1c8e7e7cb6a03d15628856282e03f35081f3750ca2fb227a397",
+      "contact_types": {
+        "clash": 3,
+        "hb": 13,
+        "sb": 66,
+        "vdw": 42
+      },
+      "id": "test_data__af3__pos_dimers__Q13148_plus_Q92900__relaxed__seed-19698302_sample-4__A_B",
+      "interface": "A_B",
+      "model": "seed-19698302_sample-4",
+      "n_contacts": 124,
+      "run_dir": "test_data/af3/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "7dcd0f7814f78fecda5c63d0b4b0c921f466558ec334aacf5b8135bc4d69aca9",
+      "contact_types": {
+        "clash": 3,
+        "hb": 15,
+        "sb": 63,
+        "vdw": 34
+      },
+      "id": "test_data__af3__pos_dimers__Q13148_plus_Q92900__relaxed__seed-19698302_sample-0__A_B",
+      "interface": "A_B",
+      "model": "seed-19698302_sample-0",
+      "n_contacts": 115,
+      "run_dir": "test_data/af3/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "cc38b5275d04e2cc97c26fb4d29267d4cf18dad23009e74938d237fd141c3a38",
+      "contact_types": {
+        "clash": 1,
+        "hb": 44,
+        "sb": 171,
+        "vdw": 110
+      },
+      "id": "test_data__af3__pos_dimers__Q13148_plus_Q92900__relaxed__seed-19698302_sample-2__A_B",
+      "interface": "A_B",
+      "model": "seed-19698302_sample-2",
+      "n_contacts": 326,
+      "run_dir": "test_data/af3/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "cb826f361f9b8f477108bb6d4a4cf8cf02ef2523a93e928ca9d1032647ecd44c",
+      "contact_types": {
+        "clash": 1,
+        "hb": 47,
+        "sb": 207,
+        "vdw": 171
+      },
+      "id": "test_data__af3__pos_dimers__Q13148_plus_Q92900__relaxed__seed-19698302_sample-3__A_B",
+      "interface": "A_B",
+      "model": "seed-19698302_sample-3",
+      "n_contacts": 426,
+      "run_dir": "test_data/af3/pos_dimers/Q13148+Q92900",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "a9946e43b5fd8b69c2ff7544422f47d73b89356b8a3fbcf18af777c96a48d836",
+      "contact_types": {
+        "clash": 1,
+        "hb": 23,
+        "sb": 99,
+        "vdw": 110
+      },
+      "id": "test_data__af3__pos_dimers__Q9BUL8_plus_Q13033__relaxed__seed-3538734707_sample-1__A_B",
+      "interface": "A_B",
+      "model": "seed-3538734707_sample-1",
+      "n_contacts": 233,
+      "run_dir": "test_data/af3/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "1c4f257ef0e52c9b9264efcac1840303d04c5ffe7dc4a1d98f155846d0d3ea62",
+      "contact_types": {
+        "hb": 18,
+        "sb": 89,
+        "vdw": 113
+      },
+      "id": "test_data__af3__pos_dimers__Q9BUL8_plus_Q13033__relaxed__seed-3538734707_sample-0__A_B",
+      "interface": "A_B",
+      "model": "seed-3538734707_sample-0",
+      "n_contacts": 220,
+      "run_dir": "test_data/af3/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "f5329b37539f94eb2b6565bc9e98eda940d27c19b8698ec107caa143021da76b",
+      "contact_types": {
+        "hb": 18,
+        "sb": 44,
+        "vdw": 88
+      },
+      "id": "test_data__af3__pos_dimers__Q9BUL8_plus_Q13033__relaxed__seed-3538734707_sample-3__A_B",
+      "interface": "A_B",
+      "model": "seed-3538734707_sample-3",
+      "n_contacts": 150,
+      "run_dir": "test_data/af3/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "d863c7777f7a0f7c2eefd71a466731d176e95a953ddc56d12044c99f276bd450",
+      "contact_types": {
+        "hb": 35,
+        "sb": 112,
+        "vdw": 142
+      },
+      "id": "test_data__af3__pos_dimers__Q9BUL8_plus_Q13033__relaxed__seed-3538734707_sample-4__A_B",
+      "interface": "A_B",
+      "model": "seed-3538734707_sample-4",
+      "n_contacts": 289,
+      "run_dir": "test_data/af3/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "08591bfae2fecbcb192290842b0affc3283987563c6f68dc26091f1863975b5e",
+      "contact_types": {
+        "clash": 1,
+        "hb": 9,
+        "sb": 41,
+        "vdw": 47
+      },
+      "id": "test_data__af3__pos_dimers__Q9BUL8_plus_Q13033__relaxed__seed-3538734707_sample-2__A_B",
+      "interface": "A_B",
+      "model": "seed-3538734707_sample-2",
+      "n_contacts": 98,
+      "run_dir": "test_data/af3/pos_dimers/Q9BUL8+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "297cb2388932e1c7f7e9d19efc6fbdd233ab9004236378141c9c5c05dbb5994b",
+      "contact_types": {
+        "hb": 10,
+        "sb": 40,
+        "vdw": 32
+      },
+      "id": "test_data__af3__neg_dimers__Q14974_plus_Q13033__relaxed__seed-3973414446_sample-0__A_B",
+      "interface": "A_B",
+      "model": "seed-3973414446_sample-0",
+      "n_contacts": 82,
+      "run_dir": "test_data/af3/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "ec309ef64d79ccb4fd2dc54eacf9d1ce4078e35755232dbe918824ac7039ed56",
+      "contact_types": {
+        "hb": 21,
+        "sb": 78,
+        "vdw": 41
+      },
+      "id": "test_data__af3__neg_dimers__Q14974_plus_Q13033__relaxed__seed-3973414446_sample-4__A_B",
+      "interface": "A_B",
+      "model": "seed-3973414446_sample-4",
+      "n_contacts": 140,
+      "run_dir": "test_data/af3/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "8069193d2b17dc492e31d6e4271a1ebd4489bc0e604105aff4cb29571b65a7b7",
+      "contact_types": {
+        "hb": 8,
+        "sb": 24,
+        "vdw": 14
+      },
+      "id": "test_data__af3__neg_dimers__Q14974_plus_Q13033__relaxed__seed-3973414446_sample-3__A_B",
+      "interface": "A_B",
+      "model": "seed-3973414446_sample-3",
+      "n_contacts": 46,
+      "run_dir": "test_data/af3/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "d7484dba807737667bf1598f121f7c8b9e53ee75a8da57e2aa48760aa2164481",
+      "contact_types": {
+        "clash": 1,
+        "hb": 18,
+        "sb": 71,
+        "vdw": 63
+      },
+      "id": "test_data__af3__neg_dimers__Q14974_plus_Q13033__relaxed__seed-3973414446_sample-1__A_B",
+      "interface": "A_B",
+      "model": "seed-3973414446_sample-1",
+      "n_contacts": 153,
+      "run_dir": "test_data/af3/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "f048a231e6d819fb75356ed68f345405480b31e10db9df56fa63c832a2534d1f",
+      "contact_types": {
+        "hb": 20,
+        "sb": 77,
+        "vdw": 38
+      },
+      "id": "test_data__af3__neg_dimers__Q14974_plus_Q13033__relaxed__seed-3973414446_sample-2__A_B",
+      "interface": "A_B",
+      "model": "seed-3973414446_sample-2",
+      "n_contacts": 135,
+      "run_dir": "test_data/af3/neg_dimers/Q14974+Q13033",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "af3",
+      "ccc_le_4A": 0,
+      "ccc_lt_4A": 0,
+      "chains": [
+        "B",
+        "C"
+      ],
+      "contact_pairs_sha256": "4d4a8ff693f43a86bfd9eb0411cad6e067d7852e1621438c2de11b6dad4ccaee",
+      "contact_types": {
+        "hb": 2,
+        "sb": 19,
+        "vdw": 8
+      },
+      "id": "test__fixtures__af3x_4g3y_bc_dsso__relaxed__seed-30_sample-0__B_C",
+      "interface": "B_C",
+      "model": "seed-30_sample-0",
+      "n_contacts": 29,
+      "run_dir": "test/fixtures/af3x_4g3y_bc_dsso",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "boltz2",
+      "ccc_le_4A": 19,
+      "ccc_lt_4A": 19,
+      "chains": [
+        "A",
+        "B"
+      ],
+      "contact_pairs_sha256": "7f6d176c89b7d525e9f3b8425d31f49ad52bee684f7424255437bacb05ca51a4",
+      "contact_types": {
+        "sb": 12,
+        "vdw": 7
+      },
+      "id": "test_data__boltz2__6OGE_ABC_DSSO_CDI_seed_3__relaxed__6OGE_ABC_DSSO_CDI_Boltz2_model_0__A_B",
+      "interface": "A_B",
+      "model": "6OGE_ABC_DSSO_CDI_Boltz2_model_0",
+      "n_contacts": 19,
+      "run_dir": "test_data/boltz2/6OGE_ABC_DSSO_CDI_seed_3",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "boltz2",
+      "ccc_le_4A": 45,
+      "ccc_lt_4A": 45,
+      "chains": [
+        "A",
+        "C"
+      ],
+      "contact_pairs_sha256": "baf5e1e147583afbf336d13b2ccaaa9200a0aaab54ef4786de58498a430e995e",
+      "contact_types": {
+        "hb": 5,
+        "sb": 21,
+        "vdw": 19
+      },
+      "id": "test_data__boltz2__6OGE_ABC_DSSO_CDI_seed_3__relaxed__6OGE_ABC_DSSO_CDI_Boltz2_model_0__A_C",
+      "interface": "A_C",
+      "model": "6OGE_ABC_DSSO_CDI_Boltz2_model_0",
+      "n_contacts": 45,
+      "run_dir": "test_data/boltz2/6OGE_ABC_DSSO_CDI_seed_3",
+      "structure_preference": "relaxed"
+    },
+    {
+      "backend": "boltz2",
+      "ccc_le_4A": 117,
+      "ccc_lt_4A": 117,
+      "chains": [
+        "B",
+        "C"
+      ],
+      "contact_pairs_sha256": "83a3d5e5157835c7d55ee2ccec0b3638989fa6cc379e50352da5cf5faf1effeb",
+      "contact_types": {
+        "disul": 1,
+        "hb": 11,
+        "sb": 49,
+        "vdw": 60
+      },
+      "id": "test_data__boltz2__6OGE_ABC_DSSO_CDI_seed_3__relaxed__6OGE_ABC_DSSO_CDI_Boltz2_model_0__B_C",
+      "interface": "B_C",
+      "model": "6OGE_ABC_DSSO_CDI_Boltz2_model_0",
+      "n_contacts": 121,
+      "run_dir": "test_data/boltz2/6OGE_ABC_DSSO_CDI_seed_3",
+      "structure_preference": "relaxed"
+    }
+  ],
+  "upstream": {
+    "analysis_repo": "https://github.com/ccsb-dfci/ai-interactome-experimental-assessment/tree/v1.1",
+    "analysis_script": "notebooks/alphafold_multimer_utils.py",
+    "pae_rule": "PAE[chain1_residue, chain2_residue] < 4.0 A (n_contacts_PAE_lt_4A)",
+    "rosa_repo": "https://github.com/CCSB-DFCI/HuRI_paper/tree/master/pdb_structure_code/number_of_contacts/rosa-master",
+    "rosa_tool": "contacts -t <pdb> <chain1> <chain2>",
+    "zenodo_yeri_structures": "https://doi.org/10.5281/zenodo.18601049"
+  }
+}

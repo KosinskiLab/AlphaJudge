@@ -30,28 +30,30 @@ atom, CB else CA, within the complex's ``contact_thresh`` -- so that CCC,
 two are not interchangeable and the choice is recorded in the score name.
 
 **PAE direction.**  The predicted aligned error is asymmetric.  ``ab`` scores
-each pair once, in the order (chain1 residue, chain2 residue), which is the
-published convention.  ``ba`` is the reverse, and ``min``/``mean``/``max``
-symmetrise.  The non-default directions exist to audit how much of the count
-depends on the asymmetry.
+each pair once, in the order (chain1 residue, chain2 residue), matching the
+authors' released ``alphafold_multimer_utils.py`` loader
+(``pae.at[res_X - 1, len_A + res_Y - 1]``).  ``ba`` is the reverse, and
+``min``/``mean``/``max`` symmetrise.  The non-default directions exist to audit
+how much of the count depends on the asymmetry.
 
 .. note::
-   The publication is internally inconsistent about the PAE boundary: its main
-   text twice says ``PAE <= 4`` A, while the Methods section heading says ``PAE
-   < 4`` A.  The authors' released analysis code settles it -- the column
-   carrying the count is named ``n_contacts_PAE_lt_4A`` -- so the strict
-   comparison is the operational definition and is the default here.  Pass
-   ``inclusive=True`` for the main text's reading; the two differ only by the
-   contacts sitting exactly on the cutoff.
+   The publication's main text and ``notebooks/alphafold_PRS_RRS.ipynb`` write
+   ``PAE <= 4`` A, whereas its Methods heading and
+   ``notebooks/alphafold_multimer_utils.py`` (``n_contacts_PAE_lt_4A``, used to
+   produce ``AlphaFold_confidence_YeRI.tsv``) use strict ``PAE < 4`` A.  Strict
+   is the default here; pass ``inclusive=True`` for ``<=``.  The two differ only
+   by contacts sitting exactly on the cutoff.
 
-   The one convention the published material does not fix is the PAE direction.
-   The predicted aligned error is asymmetric and the paper refers to "the"
-   PAE of a contact without saying which entry.  ``ab`` is the default here.
+   Validated against CCSB-DFCI's Interactome3D/``rosa`` ``contacts`` tool and
+   Lambourne et al.'s released ``alphafold_multimer_utils.py`` and
+   ``AlphaFold_confidence_YeRI.tsv`` reference outputs (see
+   ``scripts/validate_original_ccc.py``).
 """
 
 from __future__ import annotations
 
 from enum import Enum
+import math
 
 import numpy as np
 from Bio.PDB import NeighborSearch
@@ -148,17 +150,20 @@ def interactome3d_contact_pairs(chain1, chain2) -> set[tuple[object, object]]:
     return pairs
 
 
-def _gated_pae(pae, i: int, j: int, direction: PaeDirection) -> float:
+def _gated_pae(pae, i: int, j: int, direction: PaeDirection | str) -> float:
+    resolved = direction if isinstance(direction, PaeDirection) else PaeDirection(direction)
     ab, ba = float(pae[i, j]), float(pae[j, i])
-    if direction is PaeDirection.AB:
+    if resolved is PaeDirection.AB:
         return ab
-    if direction is PaeDirection.BA:
+    if resolved is PaeDirection.BA:
         return ba
-    if direction is PaeDirection.MIN:
+    if resolved is PaeDirection.MIN:
         return min(ab, ba)
-    if direction is PaeDirection.MAX:
+    if resolved is PaeDirection.MAX:
         return max(ab, ba)
-    return 0.5 * (ab + ba)
+    if resolved is PaeDirection.MEAN:
+        return 0.5 * (ab + ba)
+    raise ValueError(f"Unsupported PAE direction: {direction!r}")
 
 
 def confident_contact_count(
@@ -166,7 +171,7 @@ def confident_contact_count(
     pae,
     res_index_map,
     pae_cutoff: float = DEFAULT_PAE_CUTOFF,
-    direction: PaeDirection = PaeDirection.AB,
+    direction: PaeDirection | str = PaeDirection.AB,
     inclusive: bool = False,
 ) -> int:
     """Count contacting residue pairs whose PAE is at or below ``pae_cutoff``.
@@ -175,22 +180,28 @@ def confident_contact_count(
     whose residues carry no PAE token -- ligands and other non-polymer entities
     -- are skipped rather than counted as confident.
 
-    The comparison is ``PAE < cutoff``, matching the authors' released code.
-    ``inclusive=True`` switches to ``PAE <= cutoff``, which is what the
-    publication's main text says; the two differ only by the contacts sitting
-    exactly on the cutoff.
+    The comparison is ``PAE < cutoff``, matching ``alphafold_multimer_utils.py``
+    (``n_contacts_PAE_lt_4A``).  ``inclusive=True`` switches to ``PAE <= cutoff``,
+    matching ``alphafold_PRS_RRS.ipynb`` and the publication's main text; the two
+    differ only by contacts sitting exactly on the cutoff.
     """
-    if pae is None or not len(pairs):
+    resolved_dir = PaeDirection(direction)
+    cutoff = float(pae_cutoff)
+    if math.isnan(cutoff):
+        raise ValueError("pae_cutoff must not be NaN")
+    if pae is None:
+        return 0
+    pair_list = list(pairs)
+    if not pair_list:
         return 0
     pae_arr = np.asarray(pae)
-    cutoff = float(pae_cutoff)
     count = 0
-    for res1, res2 in pairs:
+    for res1, res2 in pair_list:
         i = res_index_map.get((res1.get_parent().id, res1.id))
         j = res_index_map.get((res2.get_parent().id, res2.id))
         if i is None or j is None:
             continue
-        gated = _gated_pae(pae_arr, i, j, direction)
+        gated = _gated_pae(pae_arr, i, j, resolved_dir)
         if (gated <= cutoff) if inclusive else (gated < cutoff):
             count += 1
     return count
