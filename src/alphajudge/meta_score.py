@@ -550,6 +550,7 @@ BENCHMARK_QUANTILES_BY_BACKEND = {
 
 
 CONTACT_PROB_FEATURE = "interface_contact_prob_top10_mean"
+BIOPHYSICAL_META_FEATURES = frozenset({"interface_sc", "interface_hb", "interface_solv_en"})
 DEFAULT_POSTERIOR_PRIOR = 0.01
 
 # 27 negative-tail survival levels from FPR=1.00 down to FPR=0.0002 (0.02%),
@@ -1671,99 +1672,213 @@ FISHER_NEG_QUANTILES_BY_BACKEND = {
     },
 }
 
-# Strictly positive L2-regularized (l2=0.05, neg_weight=3.0, +0.001 Dirichlet floor) logistic weights.
-WEIGHTS_WITH_CONTACT_PROB = {
-    "af2": {
-        'interface_LIS': 0.0009891196834817015,
-        'interface_ipSAE': 0.08805534496386376,
-        'interface_pDockQ2': 0.0009891196834817015,
-        'iptm': 0.0009891196834817015,
-        'confidence_score': 0.0009891196834817015,
-        'average_interface_pae': 0.0009891196834817015,
-        'pDockQ/mpDockQ': 0.16377018986810296,
-        'interface_sc': 0.15843341950507714,
-        'interface_hb': 0.056347383420581994,
-        'interface_solv_en': 0.11770772200906278,
-        'interface_contact_prob_top10_mean': 0.41074034181590285,
+# Strictly positive L2-regularized (l2=0.05, neg_weight=3.0, +0.001 Dirichlet floor)
+# logistic weights fitted separately for each of AlphaJudge's four feature regimes
+# (biophysics present vs --skip_biophysical_scores x contact probability present vs absent).
+WEIGHTS_BY_REGIME = {
+    "full_with_cp": {
+        'af2': {
+            'interface_LIS': 0.0009891196834817015,
+            'interface_ipSAE': 0.08805534496386376,
+            'interface_pDockQ2': 0.0009891196834817015,
+            'iptm': 0.0009891196834817015,
+            'confidence_score': 0.0009891196834817015,
+            'average_interface_pae': 0.0009891196834817015,
+            'pDockQ/mpDockQ': 0.16377018986810296,
+            'interface_sc': 0.15843341950507714,
+            'interface_hb': 0.056347383420581994,
+            'interface_solv_en': 0.11770772200906278,
+            'interface_contact_prob_top10_mean': 0.41074034181590285,
+        },
+        'af3': {
+            'interface_LIS': 0.0009891196834817012,
+            'interface_ipSAE': 0.03993562869324959,
+            'interface_pDockQ2': 0.02473415891871684,
+            'iptm': 0.0009891196834817012,
+            'confidence_score': 0.0009891196834817012,
+            'average_interface_pae': 0.0009891196834817012,
+            'pDockQ/mpDockQ': 0.21053995790505856,
+            'interface_sc': 0.06150329688121661,
+            'interface_hb': 0.0009891196834817012,
+            'interface_solv_en': 0.0009891196834817012,
+            'interface_contact_prob_top10_mean': 0.6573522395008681,
+        },
+        'pooled': {
+            'interface_LIS': 0.0009891196834817012,
+            'interface_ipSAE': 0.07359229351790321,
+            'interface_pDockQ2': 0.0009891196834817012,
+            'iptm': 0.0009891196834817012,
+            'confidence_score': 0.0009891196834817012,
+            'average_interface_pae': 0.0009891196834817012,
+            'pDockQ/mpDockQ': 0.18604450303193704,
+            'interface_sc': 0.1716136977187992,
+            'interface_hb': 0.020378858433143486,
+            'interface_solv_en': 0.038017201724380674,
+            'interface_contact_prob_top10_mean': 0.505407847156428,
+        },
     },
-    "af3": {
-        'interface_LIS': 0.0009891196834817012,
-        'interface_ipSAE': 0.03993562869324959,
-        'interface_pDockQ2': 0.02473415891871684,
-        'iptm': 0.0009891196834817012,
-        'confidence_score': 0.0009891196834817012,
-        'average_interface_pae': 0.0009891196834817012,
-        'pDockQ/mpDockQ': 0.21053995790505856,
-        'interface_sc': 0.06150329688121661,
-        'interface_hb': 0.0009891196834817012,
-        'interface_solv_en': 0.0009891196834817012,
-        'interface_contact_prob_top10_mean': 0.6573522395008681,
+    "full_without_cp": {
+        'af2': {
+            'interface_LIS': 0.09985736256540267,
+            'interface_ipSAE': 0.30494290309329425,
+            'interface_pDockQ2': 0.0009900990099009901,
+            'iptm': 0.0009900990099009901,
+            'confidence_score': 0.0009900990099009901,
+            'average_interface_pae': 0.0009900990099009901,
+            'pDockQ/mpDockQ': 0.17930711594922494,
+            'interface_sc': 0.1892881745291356,
+            'interface_hb': 0.07113523475435304,
+            'interface_solv_en': 0.15150881306898556,
+        },
+        'af3': {
+            'interface_LIS': 0.0009900990099009903,
+            'interface_ipSAE': 0.351489182241299,
+            'interface_pDockQ2': 0.19101572070746842,
+            'iptm': 0.0009900990099009903,
+            'confidence_score': 0.0009900990099009903,
+            'average_interface_pae': 0.0009900990099009903,
+            'pDockQ/mpDockQ': 0.21842403925614273,
+            'interface_sc': 0.11485559256797775,
+            'interface_hb': 0.08846854028018228,
+            'interface_solv_en': 0.03178652890732596,
+        },
+        'pooled': {
+            'interface_LIS': 0.08570767079121668,
+            'interface_ipSAE': 0.3547731695813338,
+            'interface_pDockQ2': 0.02395675305946508,
+            'iptm': 0.0009900990099009901,
+            'confidence_score': 0.0009900990099009901,
+            'average_interface_pae': 0.03886242028048497,
+            'pDockQ/mpDockQ': 0.18521154545322724,
+            'interface_sc': 0.16238943228111255,
+            'interface_hb': 0.06963569007346095,
+            'interface_solv_en': 0.0774831204598968,
+        },
     },
-    "pooled": {
-        'interface_LIS': 0.0009891196834817012,
-        'interface_ipSAE': 0.07359229351790321,
-        'interface_pDockQ2': 0.0009891196834817012,
-        'iptm': 0.0009891196834817012,
-        'confidence_score': 0.0009891196834817012,
-        'average_interface_pae': 0.0009891196834817012,
-        'pDockQ/mpDockQ': 0.18604450303193704,
-        'interface_sc': 0.1716136977187992,
-        'interface_hb': 0.020378858433143486,
-        'interface_solv_en': 0.038017201724380674,
-        'interface_contact_prob_top10_mean': 0.505407847156428,
+    "conf_only_with_cp": {
+        'af2': {
+            'interface_LIS': 0.0009920634920634922,
+            'interface_ipSAE': 0.0914759927736409,
+            'interface_pDockQ2': 0.0009920634920634922,
+            'iptm': 0.0009920634920634922,
+            'confidence_score': 0.0009920634920634922,
+            'average_interface_pae': 0.014562023305768968,
+            'pDockQ/mpDockQ': 0.2501808687034023,
+            'interface_contact_prob_top10_mean': 0.6398128612489339,
+        },
+        'af3': {
+            'interface_LIS': 0.000992063492063492,
+            'interface_ipSAE': 0.028558298654463864,
+            'interface_pDockQ2': 0.06151207911625255,
+            'iptm': 0.000992063492063492,
+            'confidence_score': 0.000992063492063492,
+            'average_interface_pae': 0.000992063492063492,
+            'pDockQ/mpDockQ': 0.2178054787897534,
+            'interface_contact_prob_top10_mean': 0.6881558894712763,
+        },
+        'pooled': {
+            'interface_LIS': 0.000992063492063492,
+            'interface_ipSAE': 0.05258971026536645,
+            'interface_pDockQ2': 0.0736296713963906,
+            'iptm': 0.000992063492063492,
+            'confidence_score': 0.000992063492063492,
+            'average_interface_pae': 0.0023523648261303477,
+            'pDockQ/mpDockQ': 0.2781241597510429,
+            'interface_contact_prob_top10_mean': 0.5903279032848793,
+        },
+    },
+    "conf_only_without_cp": {
+        'af2': {
+            'interface_LIS': 0.23769389211679123,
+            'interface_ipSAE': 0.40810984791971155,
+            'interface_pDockQ2': 0.0009930486593843098,
+            'iptm': 0.0009930486593843098,
+            'confidence_score': 0.0009930486593843098,
+            'average_interface_pae': 0.03419810676771439,
+            'pDockQ/mpDockQ': 0.3170190072176299,
+        },
+        'af3': {
+            'interface_LIS': 0.015005552189808242,
+            'interface_ipSAE': 0.4125623405111426,
+            'interface_pDockQ2': 0.07011027123900933,
+            'iptm': 0.016981784675561565,
+            'confidence_score': 0.00099304865938431,
+            'average_interface_pae': 0.16108327929020522,
+            'pDockQ/mpDockQ': 0.32326372343488885,
+        },
+        'pooled': {
+            'interface_LIS': 0.14616988501594866,
+            'interface_ipSAE': 0.3942399754617208,
+            'interface_pDockQ2': 0.0009930486593843098,
+            'iptm': 0.0009930486593843098,
+            'confidence_score': 0.0009930486593843098,
+            'average_interface_pae': 0.11941506313519308,
+            'pDockQ/mpDockQ': 0.3371959304089845,
+        },
     },
 }
 
-WEIGHTS_WITHOUT_CONTACT_PROB = {
-    "af2": {
-        'interface_LIS': 0.09985736256540267,
-        'interface_ipSAE': 0.30494290309329425,
-        'interface_pDockQ2': 0.0009900990099009901,
-        'iptm': 0.0009900990099009901,
-        'confidence_score': 0.0009900990099009901,
-        'average_interface_pae': 0.0009900990099009901,
-        'pDockQ/mpDockQ': 0.17930711594922494,
-        'interface_sc': 0.1892881745291356,
-        'interface_hb': 0.07113523475435304,
-        'interface_solv_en': 0.15150881306898556,
-    },
-    "af3": {
-        'interface_LIS': 0.0009900990099009903,
-        'interface_ipSAE': 0.351489182241299,
-        'interface_pDockQ2': 0.19101572070746842,
-        'iptm': 0.0009900990099009903,
-        'confidence_score': 0.0009900990099009903,
-        'average_interface_pae': 0.0009900990099009903,
-        'pDockQ/mpDockQ': 0.21842403925614273,
-        'interface_sc': 0.11485559256797775,
-        'interface_hb': 0.08846854028018228,
-        'interface_solv_en': 0.03178652890732596,
-    },
-    "pooled": {
-        'interface_LIS': 0.08570767079121668,
-        'interface_ipSAE': 0.3547731695813338,
-        'interface_pDockQ2': 0.02395675305946508,
-        'iptm': 0.0009900990099009901,
-        'confidence_score': 0.0009900990099009901,
-        'average_interface_pae': 0.03886242028048497,
-        'pDockQ/mpDockQ': 0.18521154545322724,
-        'interface_sc': 0.16238943228111255,
-        'interface_hb': 0.06963569007346095,
-        'interface_solv_en': 0.0774831204598968,
-    },
-}
+WEIGHTS_WITH_CONTACT_PROB = WEIGHTS_BY_REGIME["full_with_cp"]
+WEIGHTS_WITHOUT_CONTACT_PROB = WEIGHTS_BY_REGIME["full_without_cp"]
 
-# Balanced (1:1 prior) logistic calibration: logit P(y=1 | score, prior=0.5) = scale * score + intercept.
-POSTERIOR_LOGIT_CALIBRATION = {
-    "with_cp": {
-        "af2": (9.297682196407763, -1.9616672389491938),
-        "af3": (7.750248449223778, -1.827838573540402),
-        "pooled": (9.101532703223375, -1.945511780722578),
+# Prior-free Bayes log-likelihood-ratio parameters (scale, intercept) keyed by the
+# exact canonical ";"-joined active feature signature across all 16 supported modes
+# (4 weight regimes x 4 global-confidence scope subsets). Arbitrary uncalibrated
+# partial subsets are absent and yield NaN from interface_meta_posterior.
+POSTERIOR_LOGIT_BY_FEATURES = {
+    'af2': {
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.302563055955165, -1.9726726513533523),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.302953547543574, -1.9727072814662236),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.3032471457715, -1.9727340748119484),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.303633279128766, -1.9727676441316677),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.661436767615607, -1.8952669077776787),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.66216327677422, -1.895238052751384),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.662360150530747, -1.8952423839512378),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.663081571226696, -1.8952121389727912),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.623015909952816, -1.760937100474877),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.622045709309449, -1.7608090496285758),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.622219818972137, -1.7608235936316032),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.621245198037994, -1.7606946553145868),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ': (7.540834145587282, -1.5877316129579226),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ': (7.528780551148555, -1.5852227713018856),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ': (7.528779230524469, -1.5852297874815793),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ': (7.527388520441381, -1.5851142784948031),
     },
-    "without_cp": {
-        "af2": (9.656478996478224, -1.883281521000485),
-        "af3": (8.996731560562917, -1.7321777466938704),
-        "pooled": (9.384689590992537, -1.7782762339577298),
+    'af3': {
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (7.7682567359915975, -1.8522558879740765),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (7.766789694342235, -1.8521613513646855),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (7.767715200253189, -1.852209285534527),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (7.766248620162066, -1.8521130750350596),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.0048649598765, -1.757061289176598),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.00463490014291, -1.7569374834129767),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.00530339882309, -1.756896209482667),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.005070528874285, -1.7567715106024901),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.575771834273404, -1.8331137272038256),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.574258034862083, -1.8330049345667014),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.575106731259759, -1.8330489693187297),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (7.573587023792634, -1.8329401233275129),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ': (8.065717316573572, -1.615689859459965),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ': (8.064843068412596, -1.6154686727635634),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ': (8.050650592488632, -1.609960288447896),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ': (8.04975732196719, -1.6096962608764913),
+    },
+    'pooled': {
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.11314603077571, -1.963305191366834),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.112371457810175, -1.9632276014474952),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.113440650483524, -1.9633309210946621),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en;interface_contact_prob_top10_mean': (9.112662040169111, -1.963252511025734),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.394343549396956, -1.7973138400386246),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.39406940025759, -1.7971564166250251),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.394753150181321, -1.7971594491307346),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_sc;interface_hb;interface_solv_en': (9.394475483622585, -1.797001001312546),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (8.20054384522621, -1.8535205369842604),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (8.198830037484056, -1.8533309908297064),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (8.200202900556931, -1.8534932345580026),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ;interface_contact_prob_top10_mean': (8.19848464905643, -1.8533033879308407),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;confidence_score;average_interface_pae;pDockQ/mpDockQ': (7.9825247174320495, -1.6039762770018053),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;iptm;average_interface_pae;pDockQ/mpDockQ': (7.980921336767164, -1.6036493794762565),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;confidence_score;average_interface_pae;pDockQ/mpDockQ': (7.981833179105204, -1.603709665927451),
+        'interface_LIS;interface_ipSAE;interface_pDockQ2;average_interface_pae;pDockQ/mpDockQ': (7.9802254569409, -1.6033817926482956),
     },
 }
 
@@ -1771,7 +1886,7 @@ POSTERIOR_LOGIT_CALIBRATION = {
 # Content-addressed identity travels with standalone CSVs, independently of
 # the run cache. Include the feature/scope policy as well as the frozen data.
 CALIBRATION_ID = "aj-fisher-v2-" + hashlib.sha256(json.dumps({
-    "policy": "fisher-neg-tail-nonneg-l2-v2_scope-v1_explicit-backend-v1",
+    "policy": "fisher-neg-tail-nonneg-l2-v2.1_active-feature-posterior_scope-v1_explicit-backend-v1",
     "features": META_SCORE_FEATURES,
     "directions": FEATURE_DIRECTIONS,
     "report_levels": CALIBRATION_LEVELS,
@@ -1781,9 +1896,8 @@ CALIBRATION_ID = "aj-fisher-v2-" + hashlib.sha256(json.dumps({
     "fisher_levels": FISHER_LEVELS,
     "fisher_pooled": FISHER_NEG_QUANTILES,
     "fisher_backends": FISHER_NEG_QUANTILES_BY_BACKEND,
-    "weights_with_cp": WEIGHTS_WITH_CONTACT_PROB,
-    "weights_without_cp": WEIGHTS_WITHOUT_CONTACT_PROB,
-    "posterior_logit": POSTERIOR_LOGIT_CALIBRATION,
+    "weights_by_regime": WEIGHTS_BY_REGIME,
+    "posterior_logit_by_features": POSTERIOR_LOGIT_BY_FEATURES,
 }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12]
 
 _REFERENCE_PARAMETERS = {"contact_thresh": 8., "pae_filter": 100., "ipsae_pae_cutoff": 10.}
@@ -1917,18 +2031,22 @@ def meta_score_components(row: Mapping[str, Any]) -> dict[str, float]:
     return levels
 
 
+def _select_weight_regime(levels: Mapping[str, float]) -> str:
+    has_biophys = not BIOPHYSICAL_META_FEATURES.isdisjoint(levels)
+    has_cp = CONTACT_PROB_FEATURE in levels
+    if has_biophys:
+        return "full_with_cp" if has_cp else "full_without_cp"
+    return "conf_only_with_cp" if has_cp else "conf_only_without_cp"
+
+
 def meta_score_weights(row: Mapping[str, Any]) -> dict[str, float]:
     """Normalized strictly positive weights across the row's available features."""
     levels = meta_score_components(row)
     if not levels:
         return {}
     key = infer_backend(row) or "pooled"
-    has_cp = CONTACT_PROB_FEATURE in levels
-    raw_table = (
-        WEIGHTS_WITH_CONTACT_PROB[key]
-        if has_cp
-        else WEIGHTS_WITHOUT_CONTACT_PROB[key]
-    )
+    regime = _select_weight_regime(levels)
+    raw_table = WEIGHTS_BY_REGIME[regime][key]
     active = {f: raw_table.get(f, 0.0) for f in levels}
     total = sum(active.values())
     if total <= 0.0:
@@ -1942,8 +2060,9 @@ def interface_meta_score(row: Mapping[str, Any]) -> float:
 
     Each comparable AlphaJudge feature is mapped to its frozen [0, 1] Fisher
     negative-tail surprise ``-ln(FPR_neg) / -ln(0.0002)`` and combined with
-    backend-specific non-negative L2 logistic weights (switching automatically
-    to the 10-feature table when distogram contact probability is absent).
+    backend- and regime-specific non-negative L2 logistic weights (covering
+    default and ``--skip_biophysical_scores`` runs, with and without distogram
+    contact probability).
     """
     levels = meta_score_components(row)
     if not levels:
@@ -1958,19 +2077,29 @@ def interface_meta_posterior(
     """Bayes-calibrated interaction posterior probability at a prior prevalence.
 
     ``prior`` defaults to ``0.01`` (1% proteome/pulldown screening prevalence);
-    pass ``prior=0.5`` for the 1:1 balanced benchmark scale.
+    pass ``prior=0.5`` for a 1:1 balanced prior. Selects the calibration tuple
+    fitted specifically for the row's active feature set (e.g. full 11-feature,
+    10-feature without contact probability, 8/7-feature ``--skip_biophysical_scores``,
+    and AF3x global-scope exclusions). Returns ``NaN`` when custom scoring
+    cutoffs were used (``calibration_parameter_status(row) == "custom"``) or
+    when the row contains an uncalibrated partial feature subset.
     """
     if not (isinstance(prior, (int, float)) and not isinstance(prior, bool)
             and math.isfinite(prior) and 0.0 < prior < 1.0):
         raise ValueError(f"prior must lie strictly in (0, 1), got {prior!r}")
+    if calibration_parameter_status(row) == "custom":
+        return float("nan")
     levels = meta_score_components(row)
     if not levels:
         return float("nan")
+    key = infer_backend(row) or "pooled"
+    signature = ";".join(levels)
+    calibration = POSTERIOR_LOGIT_BY_FEATURES[key].get(signature)
+    if calibration is None:
+        return float("nan")
     weights = meta_score_weights(row)
     score = sum(weights[f] * levels[f] for f in levels)
-    key = infer_backend(row) or "pooled"
-    regime = "with_cp" if CONTACT_PROB_FEATURE in levels else "without_cp"
-    scale, intercept = POSTERIOR_LOGIT_CALIBRATION[regime][key]
+    scale, intercept = calibration
     logit = scale * score + intercept + math.log(prior / (1.0 - prior))
     if logit >= 0.0:
         return float(1.0 / (1.0 + math.exp(-logit)))
