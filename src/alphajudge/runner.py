@@ -14,7 +14,8 @@ from .complex import Complex
 from .geometry import chain_boundaries
 from .confidence import IPTM_SCOPE_CHAIN_PAIR, IPTM_SCOPE_GLOBAL
 from .meta_score import (
-    CALIBRATION_ID, calibration_parameter_status, interface_meta_score, meta_score_components,
+    CALIBRATION_ID, DEFAULT_POSTERIOR_PRIOR, calibration_parameter_status,
+    interface_meta_posterior, interface_meta_score, meta_score_components,
 )
 from .report import generate_per_run_report, render_pae_png
 
@@ -25,7 +26,8 @@ logger = logging.getLogger(__name__)
 _REQUIRED_CACHE_COLUMNS = frozenset({
     "interface_ccc", "interface_expected_contacts", "global_confidence_scope", "iptm_scope",
     "backend", "structure_file",
-    "contact_thresh", "pae_filter", "ipsae_pae_cutoff", "metascore_calibration",
+    "contact_thresh", "pae_filter", "ipsae_pae_cutoff",
+    "interface_meta_posterior", "metascore_prior", "metascore_calibration",
     "metascore_calibration_status", "metascore_features", "metascore_feature_count",
 })
 
@@ -91,7 +93,7 @@ def _ensure_pae_pngs(directory: Path, csv_path: Path, request: dict, *, af2_stru
 
 def _interface_row(
     job: str, model: str, iface, confidence, global_score: float, skip_biophysical_scores: bool,
-    *, backend: str = "", structure_file: str = "",
+    *, backend: str = "", structure_file: str = "", metascore_prior: float = DEFAULT_POSTERIOR_PRIOR,
 ) -> dict:
     """One output CSV row for a scored interface."""
     pd2, _ = iface.pDockQ2()
@@ -141,6 +143,8 @@ def _interface_row(
             "interface_solv_en": iface.int_solv_en,
         })
     row["interface_meta_score"] = interface_meta_score(row)
+    row["interface_meta_posterior"] = interface_meta_posterior(row, prior=metascore_prior)
+    row["metascore_prior"] = metascore_prior
     components = meta_score_components(row)
     row["metascore_calibration"] = CALIBRATION_ID
     row["metascore_calibration_status"] = calibration_parameter_status(row)
@@ -193,7 +197,8 @@ def _score_run(d: Path, run: Run, settings: cache.ScoringSettings, *, skip_pae_p
                     continue
                 model_rows.append(
                     _interface_row(job, m, iface, confidence, global_score, skip_biophysical_scores,
-                                   backend=run.source, structure_file=run.structure_files.get(m, ""))
+                                   backend=run.source, structure_file=run.structure_files.get(m, ""),
+                                   metascore_prior=settings.metascore_prior)
                 )
 
             if not skip_pae_png:
@@ -267,6 +272,7 @@ def process(
     skip_biophysical_scores: bool = False,
     cache_validation: str = "stat",
     af2_structure: str = "relaxed",
+    metascore_prior: float = DEFAULT_POSTERIOR_PRIOR,
 ) -> Path:
     d = Path(directory)
     out = d / per_run_csv_name
@@ -276,6 +282,7 @@ def process(
     settings = cache.ScoringSettings(contact_thresh=contact_thresh, pae_filter=pae_filter,
                     models_to_analyse=models_to_analyse, ipsae_pae_cutoff=ipsae_pae_cutoff,
                     skip_biophysical_scores=skip_biophysical_scores,
+                    metascore_prior=metascore_prior,
                     parser_options=parser.cache_options(options))
     request = cache.request_identity(d, out, cache_validation=cache_validation, settings=settings)
     run = parser.parse_run(d, options=options)
@@ -340,6 +347,7 @@ def _process_one_run(
     write_per_run_report: bool = False,
     cache_validation: str = "stat",
     af2_structure: str = "relaxed",
+    metascore_prior: float = DEFAULT_POSTERIOR_PRIOR,
 ) -> tuple[str, list[dict]]:
     """
     Worker: process a single run dir (or reuse its per-run CSV) and return
@@ -355,6 +363,7 @@ def _process_one_run(
                 contact_thresh=contact_thresh, pae_filter=pae_filter,
                 models_to_analyse=models_to_analyse, ipsae_pae_cutoff=ipsae_pae_cutoff,
                 skip_biophysical_scores=skip_biophysical_scores,
+                metascore_prior=metascore_prior,
                 parser_options=pick_parser(d).cache_options(ParseOptions(af2_structure)),
             )
             request = cache.request_identity(d, csv_path, settings=settings, cache_validation=cache_validation)
@@ -378,6 +387,7 @@ def _process_one_run(
             skip_biophysical_scores=skip_biophysical_scores,
             cache_validation=cache_validation,
             af2_structure=af2_structure,
+            metascore_prior=metascore_prior,
         )
     elif not skip_pae_png:
         _ensure_pae_pngs(d, csv_path, request, af2_structure=af2_structure)
@@ -428,6 +438,7 @@ def process_many(
     write_per_run_report: bool = False,
     cache_validation: str = "stat",
     af2_structure: str = "relaxed",
+    metascore_prior: float = DEFAULT_POSTERIOR_PRIOR,
 ) -> Path | None:
     """
     Process one or more directories. Optionally recurse into nested directories
@@ -480,6 +491,7 @@ def process_many(
         write_per_run_report=write_per_run_report,
         cache_validation=cache_validation,
         af2_structure=af2_structure,
+        metascore_prior=metascore_prior,
     )
     aggregated_rows: list[dict] = []
     logger.info("Processing %s runs with %s cores", len(run_dirs), cores)
