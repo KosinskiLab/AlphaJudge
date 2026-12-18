@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 
+from .meta_score import DEFAULT_POSTERIOR_PRIOR
 from .report import generate_aggregate_report
 from .runner import process_many
 
@@ -13,6 +14,12 @@ def main() -> None:
     p.add_argument("--contact_thresh", type=float, default=8.0)
     p.add_argument("--pae_filter", type=float, default=100.0)
     p.add_argument("--ipsae_pae_cutoff", type=float, default=10.0)
+    p.add_argument(
+        "--metascore_prior",
+        type=float,
+        default=DEFAULT_POSTERIOR_PRIOR,
+        help="Prior interaction prevalence strictly in (0, 1) for interface_meta_posterior (default: 0.01).",
+    )
     p.add_argument("--models_to_analyse", choices=["best","all"], default="best")
     p.add_argument("--af2_structure", choices=["relaxed", "unrelaxed"], default="relaxed",
                    help="Preferred AF2 coordinates when both states exist (default: relaxed).")
@@ -73,6 +80,8 @@ def main() -> None:
         p.error("Provide PATHS")
     if args.aggregate_report and not args.summary:
         p.error("--aggregate_report requires --summary")
+    if not (args.metascore_prior == args.metascore_prior and 0.0 < args.metascore_prior < 1.0):
+        p.error("--metascore_prior must lie strictly between 0 and 1")
 
     write_per_run_report = args.report
     if write_per_run_report is None:
@@ -94,6 +103,7 @@ def main() -> None:
         write_per_run_report=write_per_run_report,
         cache_validation=args.cache_validation,
         af2_structure=args.af2_structure,
+        metascore_prior=args.metascore_prior,
     )
 
     if args.aggregate_report:

@@ -61,6 +61,9 @@ EXPECTED_OUTPUT_COLUMNS = {
     "interface_sc",
     "interface_area",
     "interface_solv_en",
+    "interface_meta_score",
+    "interface_meta_posterior",
+    "metascore_prior",
 }
 
 # columns that are expected to be numeric (but may be NaN)
