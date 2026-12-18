@@ -29,7 +29,16 @@ class ScoringSettings:
     models_to_analyse: str = "best"
     ipsae_pae_cutoff: float = 10.0
     skip_biophysical_scores: bool = False
+    metascore_prior: float = 0.01
     parser_options: ParseOptions | None = None
+
+    def __post_init__(self) -> None:
+        import math
+        if not (isinstance(self.metascore_prior, (int, float))
+                and not isinstance(self.metascore_prior, bool)
+                and math.isfinite(self.metascore_prior)
+                and 0.0 < self.metascore_prior < 1.0):
+            raise ValueError(f"metascore_prior must lie strictly in (0, 1), got {self.metascore_prior!r}")
 
 
 def file_digest(path: Path) -> str:

@@ -98,8 +98,14 @@ def test_csv_records_score_provenance(af2_run, contact_thresh, expected_status):
     features = row["metascore_features"].split(";")
     assert int(row["metascore_feature_count"]) == len(features) == 7
     assert "interface_hb" not in features
+    weights = meta_score.meta_score_weights(row)
+    assert set(weights) == set(features)
     assert float(row["interface_meta_score"]) == pytest.approx(
-        sum(meta_score.calibrated_feature_percentile(f, row[f], "af2") for f in features) / len(features)
+        sum(weights[f] * meta_score.calibrated_feature_fisher_level(f, row[f], "af2") for f in features)
+    )
+    assert float(row["metascore_prior"]) == pytest.approx(meta_score.DEFAULT_POSTERIOR_PRIOR)
+    assert float(row["interface_meta_posterior"]) == pytest.approx(
+        meta_score.interface_meta_posterior(row, prior=meta_score.DEFAULT_POSTERIOR_PRIOR)
     )
 
 
@@ -132,7 +138,7 @@ def test_invalid_cache_or_parser_option_is_rejected(af2_run):
 
 
 @pytest.mark.parametrize("change", [
-    {"pae_filter": 1.}, {"ipsae_pae_cutoff": 1.},
+    {"pae_filter": 1.}, {"ipsae_pae_cutoff": 1.}, {"metascore_prior": 0.05},
     {"skip_biophysical_scores": False},
 ])
 def test_cache_invalidates_scoring_options(af2_run, record_process, change):
