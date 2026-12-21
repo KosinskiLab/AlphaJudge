@@ -15,9 +15,9 @@ def main() -> None:
     p.add_argument("paths", nargs="*", help="One or more run directories or roots")
     p.add_argument(
         "--mode",
-        choices=["fast", "standard", "slow", "thorough"],
-        default="standard",
-        help="Scoring regime preset: fast (in-memory confidence/distogram only), standard (default Meta v4 Core + biophysics + NumPy Henikoff JSD), or slow/thorough (+ external Foldseek/VoroIF).",
+        choices=["fast", "slow", "thorough"],
+        default="slow",
+        help="Two scoring modes: fast (in-memory confidence/distogram only, 10-25x faster for large screens) or slow / thorough (default: full biophysics, MSA conservation, and available external Foldseek/VoroIF scorers).",
     )
     p.add_argument("--contact_thresh", "--contact-thresh", dest="contact_thresh", type=float, default=8.0)
     p.add_argument("--pae_filter", "--pae-filter", dest="pae_filter", type=float, default=100.0)
@@ -135,7 +135,7 @@ def main() -> None:
         dest="voroif_mode",
         choices=["off", "auto", "on"],
         default=None,
-        help="VoroIF-GNN-v2 activation policy: off (default in fast/standard), auto, or on (auto-enabled in slow/thorough when installed).",
+        help="VoroIF-GNN-v2 activation policy: off (default in fast mode), auto, or on (auto-enabled in slow/thorough mode when installed).",
     )
     p.add_argument(
         "--voroif_dir",
@@ -226,7 +226,7 @@ def main() -> None:
         dest="report",
         action="store_true",
         help="Write an RCSB-style report.pdf next to each per-run interfaces.csv "
-             "(default on for single-run standard/slow scoring, off in fast mode or when --summary/--run-summary is used).",
+             "(default on for single-run slow/thorough scoring, off in fast mode or when --summary/--run-summary is used).",
     )
     report_group.add_argument(
         "--no-report",

@@ -145,19 +145,19 @@ class ResolvedModeOptions:
 
 
 def normalize_scoring_mode(mode: str | None) -> str:
-    norm = (mode or "standard").strip().lower()
+    norm = (mode or "slow").strip().lower()
     if norm == "thorough":
         norm = "slow"
-    if norm not in {"fast", "standard", "slow"}:
+    if norm not in {"fast", "slow"}:
         raise ValueError(
-            f"mode must be 'fast', 'standard', 'slow', or 'thorough', got {mode!r}"
+            f"mode must be 'fast', 'slow', or 'thorough', got {mode!r}"
         )
     return norm
 
 
 def resolve_mode_options(
     *,
-    mode: str | None = "standard",
+    mode: str | None = "slow",
     models_to_analyse: str | None = "best",
     af2_structure: str | None = None,
     sc_backend: str | None = None,
@@ -331,7 +331,7 @@ def _build_scoring_settings(
     foldseek_bin: str | Path | None = None,
     voroif_mode: str = "off",
     voroif_dir: str | Path | None = None,
-    mode: str = "standard",
+    mode: str = "slow",
     skip_conservation: bool = False,
     external_models: str = "best",
 ) -> cache.ScoringSettings:
@@ -973,7 +973,7 @@ def process(
     models_to_analyse: str = "best",
     ipsae_pae_cutoff: float = 10.0,
     *,
-    mode: str = "standard",
+    mode: str = "slow",
     per_run_csv_name: str = "interfaces.csv",
     skip_pae_png: bool | None = None,
     skip_biophysical_scores: bool | None = None,
@@ -1281,7 +1281,7 @@ def _process_one_run_full(
     precomputed_voroif: dict[str, float] | None = None,
     precomputed_request: dict | None = None,
     *,
-    mode: str = "standard",
+    mode: str = "slow",
     skip_conservation: bool | None = None,
     external_models: str = "best",
     collect_run_summary: bool = False,
@@ -1446,7 +1446,7 @@ def _process_one_run(
     precomputed_voroif: dict[str, float] | None = None,
     precomputed_request: dict | None = None,
     *,
-    mode: str = "standard",
+    mode: str = "slow",
     skip_conservation: bool | None = None,
     external_models: str = "best",
 ) -> tuple[str, list[dict]]:
@@ -1553,7 +1553,7 @@ def _prebatch_external_scores(
     voroif_mode: str,
     voroif_dir: str | Path | None,
     threads: int,
-    mode: str = "standard",
+    mode: str = "slow",
     skip_conservation: bool = False,
     external_models: str = "best",
 ) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]], dict[str, dict]]:
@@ -1831,7 +1831,7 @@ def process_many(
     voroif_mode: str | None = None,
     voroif_dir: str | Path | None = None,
     *,
-    mode: str = "standard",
+    mode: str = "slow",
     skip_conservation: bool | None = None,
     external_models: str = "best",
     run_summary_csv: str | Path | None = None,

@@ -46,7 +46,7 @@ class ScoringSettings:
     foldseek_bin: str = ""
     voroif_dir: str = ""
     auto_features: bool = True
-    mode: str = "standard"
+    mode: str = "slow"
     skip_conservation: bool = False
     external_models: str = "best"
 
@@ -67,12 +67,12 @@ class ScoringSettings:
             raise ValueError(
                 f"models_to_analyse must be 'auto', 'best', or 'all', got {self.models_to_analyse!r}"
             )
-        norm_mode = (self.mode or "standard").strip().lower()
+        norm_mode = (self.mode or "slow").strip().lower()
         if norm_mode == "thorough":
             norm_mode = "slow"
-        if norm_mode not in {"fast", "standard", "slow"}:
+        if norm_mode not in {"fast", "slow"}:
             raise ValueError(
-                f"mode must be 'fast', 'standard', 'slow', or 'thorough', got {self.mode!r}"
+                f"mode must be 'fast', 'slow', or 'thorough', got {self.mode!r}"
             )
         if norm_mode != self.mode:
             object.__setattr__(self, "mode", norm_mode)

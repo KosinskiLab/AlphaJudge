@@ -275,17 +275,22 @@ def _make_mock_foldseek(tmp_path: Path) -> tuple[Path, Path, Path]:
     return db_dir, mock_fs, call_log
 
 
-def test_modes_fast_standard_slow_thorough_and_cache_invalidation(
+def test_two_modes_fast_and_slow_thorough_and_cache_invalidation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     run_dir = tmp_path / "P10001+Q20002"
     order = _write_af2_multimodel_run(run_dir, prefer_relaxed_layout=False)
+    monkeypatch.delenv("ALPHAJUDGE_FOLDSEEK_PDB_DB", raising=False)
+    monkeypatch.setattr(runner, "voroif_runtime_available", lambda *_a, **_kw: False)
 
-    # 1. --mode fast via CLI: skips SCASA, Henikoff JSD, biophysics, PAE PNGs, and report.pdf
+    # 1. --mode fast via CLI: skips SCASA, Henikoff JSD, biophysics, PAE PNGs, external tools, and report.pdf
+    db_dir, mock_fs, fs_log = _make_mock_foldseek(tmp_path)
+    monkeypatch.setenv("ALPHAJUDGE_FOLDSEEK_PDB_DB", str(db_dir))
     monkeypatch.setattr(
         sys, "argv", ["alphajudge", str(run_dir), "--mode", "fast", "--models-to-analyse", "best"]
     )
     cli.main()
+    assert not fs_log.exists()
 
     csv_path = run_dir / "interfaces.csv"
     fast_rows = list(csv.DictReader(csv_path.open()))
@@ -317,11 +322,12 @@ def test_modes_fast_standard_slow_thorough_and_cache_invalidation(
     assert process_calls == []
     assert (run_dir / "report.pdf").is_file()
 
-    # 2. Switching from --mode fast -> --mode standard invalidates cache and computes SCASA + JSD + PAE PNG
+    # 2. Switching from --mode fast -> --mode slow (without external tools configured) computes SCASA + JSD + PAE PNG
+    monkeypatch.delenv("ALPHAJUDGE_FOLDSEEK_PDB_DB", raising=False)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["alphajudge", str(run_dir), "--mode", "standard", "--models-to-analyse", "best", "--no-report"],
+        ["alphajudge", str(run_dir), "--mode", "slow", "--models-to-analyse", "best", "--no-report"],
     )
     cli.main()
     assert len(process_calls) == 1
@@ -332,17 +338,8 @@ def test_modes_fast_standard_slow_thorough_and_cache_invalidation(
     assert math.isnan(float(r_std["interface_consurf_evo_score"]))
     assert (run_dir / f"pae_{order[0]}.png").is_file()
 
-    # 3. Switching to --mode slow auto-discovers ALPHAJUDGE_FOLDSEEK_PDB_DB and logs VoroIF fallback when unavailable
-    db_dir, mock_fs, fs_log = _make_mock_foldseek(tmp_path)
+    # 3. With ALPHAJUDGE_FOLDSEEK_PDB_DB set, --mode slow auto-discovers Foldseek and invalidates prior cache
     monkeypatch.setenv("ALPHAJUDGE_FOLDSEEK_PDB_DB", str(db_dir))
-    monkeypatch.setattr(runner, "voroif_runtime_available", lambda *_a, **_kw: False)
-
-    # Standard mode ignores ALPHAJUDGE_FOLDSEEK_PDB_DB unless explicitly passed (warm cache hit!)
-    cli.main()
-    assert len(process_calls) == 1
-    assert not fs_log.exists()
-
-    # Slow mode picks up ALPHAJUDGE_FOLDSEEK_PDB_DB, logs VoroIF unavailable info, and invalidates standard cache
     caplog.set_level(logging.INFO, logger="alphajudge.runner")
     caplog.clear()
     monkeypatch.setattr(
@@ -366,28 +363,30 @@ def test_modes_fast_standard_slow_thorough_and_cache_invalidation(
     slow_rows = list(csv.DictReader(csv_path.open()))
     assert float(slow_rows[0]["interface_foldseek_remote_cotm"]) > 0.4
 
-    # 4. --mode thorough is an exact alias for --mode slow -> warm cache HIT (no rescore!)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "alphajudge",
-            str(run_dir),
-            "--mode",
-            "thorough",
-            "--models-to-analyse",
-            "best",
-            "--foldseek-bin",
-            str(mock_fs),
-            "--no-report",
-        ],
-    )
-    cli.main()
-    assert len(process_calls) == 2
+    # 4. --mode thorough (and default omitted --mode) are exact aliases for --mode slow -> warm cache HIT (no rescore!)
+    for alias_args in (["--mode", "thorough"], []):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "alphajudge",
+                str(run_dir),
+                *alias_args,
+                "--models-to-analyse",
+                "best",
+                "--foldseek-bin",
+                str(mock_fs),
+                "--no-report",
+            ],
+        )
+        cli.main()
+        assert len(process_calls) == 2
     assert cache.ScoringSettings(mode="thorough") == cache.ScoringSettings(mode="slow")
+    with pytest.raises(ValueError, match="mode must be"):
+        runner.normalize_scoring_mode("standard")
 
 
-def test_standard_mode_never_auto_runs_rate4site_on_path_unless_explicit(
+def test_default_slow_mode_never_auto_runs_rate4site_on_path_unless_explicit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run_dir = tmp_path / "P30003+Q40004"
@@ -878,7 +877,7 @@ def test_boltz2_auto_mode_voroif_auto_enable_and_trimer_run_summary(
 
     # Explicit --af2-structure unrelaxed overrides auto's prefer-relaxed default
     res_af2_pinned = runner.resolve_mode_options(
-        mode="standard", models_to_analyse="auto", af2_structure="unrelaxed"
+        mode="slow", models_to_analyse="auto", af2_structure="unrelaxed"
     )
     assert res_af2_pinned.af2_structure == "unrelaxed"
 
