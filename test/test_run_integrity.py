@@ -1,6 +1,8 @@
 """Regression tests for input provenance, cache validity and failed-model isolation."""
 from __future__ import annotations
 
+import math
+
 import gzip
 import json
 import lzma
@@ -98,9 +100,20 @@ def test_csv_records_score_provenance(af2_run, contact_thresh, expected_status):
     features = row["metascore_features"].split(";")
     assert int(row["metascore_feature_count"]) == len(features) == 7
     assert "interface_hb" not in features
+    weights = meta_score.meta_score_weights(row)
+    assert set(weights) == set(features)
     assert float(row["interface_meta_score"]) == pytest.approx(
-        sum(meta_score.calibrated_feature_percentile(f, row[f], "af2") for f in features) / len(features)
+        sum(weights[f] * meta_score.calibrated_feature_fisher_level(f, row[f], "af2") for f in features)
     )
+    assert float(row["metascore_prior"]) == pytest.approx(meta_score.DEFAULT_POSTERIOR_PRIOR)
+    if expected_status == "custom":
+        assert math.isnan(float(row["interface_meta_posterior"]))
+        assert math.isnan(meta_score.interface_meta_posterior(row))
+    else:
+        assert 0.0 < float(row["interface_meta_posterior"]) < 1.0
+        assert float(row["interface_meta_posterior"]) == pytest.approx(
+            meta_score.interface_meta_posterior(row, prior=meta_score.DEFAULT_POSTERIOR_PRIOR)
+        )
 
 
 def test_cache_changed_selection_and_threshold(af2_run):
@@ -132,7 +145,7 @@ def test_invalid_cache_or_parser_option_is_rejected(af2_run):
 
 
 @pytest.mark.parametrize("change", [
-    {"pae_filter": 1.}, {"ipsae_pae_cutoff": 1.},
+    {"pae_filter": 1.}, {"ipsae_pae_cutoff": 1.}, {"metascore_prior": 0.05},
     {"skip_biophysical_scores": False},
 ])
 def test_cache_invalidates_scoring_options(af2_run, record_process, change):
@@ -470,8 +483,9 @@ def test_boltz_corrupt_pae_is_distinct_from_missing_optional_pae(tmp_path):
     path.write_bytes(b"BROKEN")
     with pytest.raises(ValueError, match="pae.npz"):
         Boltz2Parser._load_pae(path, 4, 4, np.arange(4))
-    matrix, _ = Boltz2Parser._load_pae(None, 4, 4, np.arange(4))
-    assert np.all(matrix == 100.)
+    matrix, max_pae = Boltz2Parser._load_pae(None, 4, 4, np.arange(4))
+    assert matrix is None
+    assert np.isnan(max_pae)
 
 
 def test_af2_structure_choice_and_provenance(af2_run):
@@ -548,3 +562,17 @@ def test_failure_after_one_interface_does_not_leave_partial_model_rows(af2_run, 
     rows = score(directory, models_to_analyse="all")
     assert len(calls) == 3
     assert {row["model_used"] for row in rows} == {models[1]}
+
+
+def test_skip_biophysical_scores_uses_dedicated_posterior_calibration(af2_run):
+    directory, _ = af2_run
+    row_full = score(directory, skip_biophysical_scores=False)[0]
+    row_skip = score(directory, skip_biophysical_scores=True)[0]
+    sig_full = row_full["metascore_features"]
+    sig_skip = row_skip["metascore_features"]
+    assert "interface_sc" in sig_full and "interface_sc" not in sig_skip
+    assert meta_score.POSTERIOR_LOGIT_BY_FEATURES["af2"][sig_full] != (
+        meta_score.POSTERIOR_LOGIT_BY_FEATURES["af2"][sig_skip]
+    )
+    assert 0.0 < float(row_full["interface_meta_posterior"]) < 1.0
+    assert 0.0 < float(row_skip["interface_meta_posterior"]) < 1.0

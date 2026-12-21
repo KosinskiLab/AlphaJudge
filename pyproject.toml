@@ -40,6 +40,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+voroif = [
+    "torch>=2.0",
+    "torch_geometric>=2.3",
+]
 test = [
     "pytest",
     "pytest-cov",
@@ -55,6 +59,9 @@ alphajudge-report = "alphajudge.report:main_aggregate"
 Homepage = "https://github.com/KosinskiLab/AlphaJudge"
 Repository = "https://github.com/KosinskiLab/AlphaJudge"
 Issues = "https://github.com/KosinskiLab/AlphaJudge/issues"
+
+[tool.setuptools.package-data]
+alphajudge = ["*.json", "*.json.gz"]
 
 [tool.coverage.run]
 source = ["src/alphajudge"]

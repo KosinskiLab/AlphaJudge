@@ -85,6 +85,7 @@ class Boltz2Parser(BaseParser):
                 plddt_residue=plddt,
                 chain_pair_iptm=chain_pair_iptm,
                 chain_pair_iptm_chain_ids=chain_ids,
+                source_backend="boltz2",
             )
 
         return Run(order=order, source="boltz2", load_model=load_model,
@@ -165,20 +166,19 @@ class Boltz2Parser(BaseParser):
     @classmethod
     def _load_pae(
         cls, pae_file: Path | None, total: int, token_count: int, token_index: np.ndarray | None
-    ) -> tuple[np.ndarray, float]:
-        pae = np.full((total, total), 100.0, dtype=float)
+    ) -> tuple[np.ndarray | None, float]:
         if pae_file is None:
-            return pae, 100.0
+            return None, float("nan")
 
         matrix = cls._load_npz_array(pae_file, "pae", required=True)
 
         if token_index is not None and matrix.shape == (token_count, token_count):
             selected = matrix[np.ix_(token_index, token_index)]
             validate_pae(selected, total, source=str(pae_file))
-            return selected, float(np.nanmax(selected)) if selected.size else 100.0
-        if matrix.shape == pae.shape:
+            return selected, float(np.nanmax(selected)) if selected.size else float("nan")
+        if matrix.shape == (total, total):
             validate_pae(matrix, total, source=str(pae_file))
-            return matrix, float(np.nanmax(matrix))
+            return matrix, float(np.nanmax(matrix)) if matrix.size else float("nan")
         raise ValueError(
             f"{pae_file}: Cannot align Boltz-2 PAE shape {matrix.shape} with "
             f"{total} scored residues / {token_count} structure tokens"

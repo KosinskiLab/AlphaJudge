@@ -199,7 +199,9 @@ def test_per_run_report_text_counts_features_and_numbers_appendices(
     _write_csv(tmp_path / "interfaces.csv", rows)
     assert generate_per_run_report(tmp_path) is not None
 
-    assert any(f"up to {len(META_SCORE_FEATURES)} available feature percentiles" in t for t in drawn_text)
+    assert any(f"up to {len(META_SCORE_FEATURES)} weighted Fisher negative-tail feature scores" in t for t in drawn_text)
+    assert not any("unweighted mean over available features" in t for t in drawn_text)
+    assert any("Fisher Score [0–1]" in t for t in drawn_text)
     assert "A.1" in drawn_text
     assert "Appendix – model model_2_multimer_v3_pred_0" in drawn_text
 

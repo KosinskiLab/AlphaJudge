@@ -34,7 +34,6 @@ class _ResidueTokens:
             return None
         return token_matrix[np.ix_(self.index, self.index)]
 
-
 class AF3Parser(BaseParser):
     name = "af3"
 
@@ -101,6 +100,7 @@ class AF3Parser(BaseParser):
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"{matrix_path}: {exc}") from exc
             contact_probs = self._normalize_contact_probs_af3(matrix, residue_tokens)
+            cp_source = "af3_contact_probs" if contact_probs is not None else None
             plddt = self._plddt(chains, rim)
             global_scope = (
                 SCOPE_INCLUDES_EXCLUDED_TOKENS
@@ -113,9 +113,10 @@ class AF3Parser(BaseParser):
                 iptm=iptm, ptm=ptm, iptm_ptm=iptm_ptm, confidence_score=ranking_score,
                 plddt_residue=plddt, chain_pair_iptm=chain_pair_iptm,
                 contact_prob_matrix=contact_probs,
-                contact_prob_source="af3_contact_probs" if contact_probs is not None else None,
+                contact_prob_source=cp_source,
                 chain_pair_iptm_chain_ids=summary_chain_ids,
                 global_confidence_scope=global_scope,
+                source_backend="af3",
             )
         return Run(order=order, source="af3", load_model=load_model, structure_files=structure_files)
 
@@ -194,12 +195,6 @@ class AF3Parser(BaseParser):
             candidates.append(base.with_name(base.name + ".xz"))
             candidates.append(base.with_name(base.name + ".gz"))
 
-        # Wildcard fallback within the model dir. Exclude summary_confidences.json
-        # from a "confidences" search: it ends in "_confidences.json" but only
-        # carries coarse per-chain-pair PAE, not the full token x token matrix.
-        # Match the summary file by suffix so both "summary_confidences.json" and
-        # the job-prefixed "<job>_summary_confidences.json" (official AF3 layout)
-        # are excluded.
         def _is_summary(name: str) -> bool:
             base = name
             for ext in (".xz", ".gz"):

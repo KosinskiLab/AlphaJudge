@@ -32,7 +32,7 @@ def validate_pae(pae: np.ndarray, residue_count: int, *, source: str = "PAE") ->
 
 @dataclass(frozen=True)
 class Confidence:
-    pae_matrix: np.ndarray  # Keep as numpy array for memory efficiency (7-10x reduction)
+    pae_matrix: np.ndarray | None  # Keep as numpy array for memory efficiency (None when predictor omits PAE)
     max_pae: float
     iptm: float | None
     ptm: float | None
@@ -49,6 +49,7 @@ class Confidence:
     chain_pair_iptm_chain_ids: list[str] | None = None
     # AF3 global scores can include tokens excluded from interface scoring.
     global_confidence_scope: str = SCOPE_UNKNOWN
+    source_backend: str | None = None
 
     def pair_iptm(
         self, chain_a: str, chain_b: str, default_chain_ids: Sequence[str]

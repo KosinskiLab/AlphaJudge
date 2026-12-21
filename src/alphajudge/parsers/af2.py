@@ -6,12 +6,14 @@ from pathlib import Path
 import numpy as np
 from . import BaseParser, ParseOptions, Run
 from ..confidence import Confidence, validate_pae
+from ..biophysics.conservation import safe_pickle_load
 from ..contact_probs import (
     AF2_DISTOGRAM_CONTACT_CUTOFF,
     contact_probs_from_distogram,
 )
 
 logger = logging.getLogger(__name__)
+
 
 class AF2Parser(BaseParser):
     name = "af2"
@@ -59,6 +61,7 @@ class AF2Parser(BaseParser):
 
             # AF2 rankings
             is_multimer = "iptm+ptm" in rj or "iptm" in rj or "iptm" in result
+
             def score(name):
                 value = self._safe_float(rj.get(name, {}).get(model))
                 return value if value is not None else self._safe_float(result.get(name))
@@ -87,6 +90,7 @@ class AF2Parser(BaseParser):
                     if contact_probs is not None
                     else None
                 ),
+                source_backend="af2",
             )
         return Run(order=order, source="af2", load_model=load_model, structure_files=structure_files)
 
@@ -105,7 +109,7 @@ class AF2Parser(BaseParser):
 
         try:
             with cls._open_maybe_compressed(result_pkl, "rb") as f:
-                payload = pickle.load(f)
+                payload = safe_pickle_load(f)
         except Exception as e:
             logger.warning(f"could not read AF2 result pickle {result_pkl}: {e}")
             return result_pkl, {}
@@ -141,7 +145,6 @@ class AF2Parser(BaseParser):
         bin_edges = distogram.get("bin_edges")
         if logits is None or bin_edges is None:
             return None
-
         try:
             contact_probs = contact_probs_from_distogram(
                 np.asarray(logits),
@@ -151,14 +154,12 @@ class AF2Parser(BaseParser):
         except Exception as e:
             logger.warning(f"could not derive AF2 contact probabilities from {result_pkl}: {e}")
             return None
-
         if contact_probs.shape != expected_shape:
             logger.warning(
                 f"AF2 contact probability shape {contact_probs.shape} != expected "
                 f"{expected_shape}; skipping contact probabilities."
             )
             return None
-
         return contact_probs
 
     @classmethod
