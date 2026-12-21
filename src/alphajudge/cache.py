@@ -132,11 +132,42 @@ def request_identity(
             )
     from .biophysics.conservation import list_external_msa_candidate_files
 
+    def _fp(p: Path):
+        return file_digest(p) if cache_validation == "content" else file_fingerprint(p)
+
     external_inputs = {}
     for ext_path in list_external_msa_candidate_files(directory, settings.msa_dirs, auto_features=settings.auto_features):
-        external_inputs[str(ext_path)] = (
-            file_digest(ext_path) if cache_validation == "content" else file_fingerprint(ext_path)
-        )
+        external_inputs[str(ext_path)] = _fp(ext_path)
+
+    external_tools = {}
+    tool_files: list[Path] = []
+    for raw_tool in (settings.rate4site_bin, settings.ccp4_sc_bin, settings.foldseek_bin):
+        if raw_tool:
+            tp = Path(raw_tool)
+            if tp.is_file():
+                tool_files.append(tp.resolve())
+    if settings.foldseek_pdb_db:
+        db_t = Path(f"{settings.foldseek_pdb_db}.dbtype")
+        if db_t.is_file():
+            tool_files.append(db_t.resolve())
+    if settings.voroif_enabled and settings.voroif_dir:
+        vd = Path(settings.voroif_dir)
+        if vd.is_dir():
+            vbin = vd / "voronota-js-fast-iface-data-graph-v2"
+            if vbin.is_file():
+                tool_files.append(vbin.resolve())
+            for sub in ("trained_gnn_models/set1", "trained_gnn_models/set2"):
+                sd = vd / sub
+                if sd.is_dir():
+                    for sf in sorted(sd.rglob("*.state*")):
+                        if sf.is_file():
+                            tool_files.append(sf.resolve())
+    for tf in sorted(set(tool_files), key=lambda p: str(p)):
+        try:
+            external_tools[str(tf)] = _fp(tf)
+        except OSError:
+            continue
+
     return {
         "schema": SCHEMA_VERSION,
         "directory": str(directory.resolve()),
@@ -144,6 +175,7 @@ def request_identity(
         "settings": json.loads(json.dumps(asdict(settings))),
         "inputs": inputs,
         "external_inputs": external_inputs,
+        "external_tools": external_tools,
         "software": software_identity(),
     }
 

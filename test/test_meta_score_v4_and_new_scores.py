@@ -781,3 +781,285 @@ def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path
     assert cache.request_identity(run_dir, csv_path, settings=s_vo_1) != cache.request_identity(
         run_dir, csv_path, settings=s_vo_2
     )
+
+
+@pytest.mark.parametrize("cache_validation", ["stat", "content"])
+def test_external_msa_cache_invalidates_on_third_chain_pkl_edit(
+    tmp_path: Path, cache_validation: str
+) -> None:
+    from alphajudge.biophysics.conservation import _HHBLITS_ID_TO_CHAR
+    char_to_id = {ch: idx for idx, ch in enumerate(_HHBLITS_ID_TO_CHAR.tolist())}
+
+    seq_a = "ARNDCEQGHILK"
+    seq_b = "DFPWTYVALKRE"
+    seq_c = "MKTAYIAKQRQI"
+
+    # Build a 3-chain complex inside a 2-token run directory name (P1+P2)
+    struct = _build_protein_dimer(seq_a, seq_b, separation=5.0)
+    aa1_to_3 = {
+        "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+        "E": "GLU", "Q": "GLN", "G": "GLY", "H": "HIS", "I": "ILE",
+        "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+        "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+    }
+    ch_c = Chain.Chain("C")
+    for idx, aa in enumerate(seq_c, start=1):
+        res = Residue.Residue((" ", idx, " "), aa1_to_3[aa], " ")
+        res.add(Atom.Atom("CA", np.array([float(idx) * 3.8, 10.0, 0.0], dtype=np.float32), 80.0, 1.0, " ", "CA", 500 + idx, "C"))
+        ch_c.add(res)
+    struct[0].add(ch_c)
+
+    run_dir = tmp_path / "P1+P2"
+    run_dir.mkdir()
+    (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
+    csv_path = run_dir / "interfaces.csv"
+
+    ext_msa = tmp_path / "ext_pkls"
+    ext_msa.mkdir()
+
+    def _write_pkl(path: Path, seqs: list[str]) -> None:
+        arr = np.array([[char_to_id[ch] for ch in s] for s in seqs], dtype=np.int32)
+        with lzma.open(path, "wb") as fh:
+            pickle.dump({"feature_dict": {"msa": arr, "sequence": [seqs[0].encode("ascii")]}}, fh)
+
+    _write_pkl(ext_msa / "P1.pkl.xz", [seq_a, "ARNDCQQGHILK"])
+    _write_pkl(ext_msa / "P2.pkl.xz", [seq_b, "DFPWTSVALKRE"])
+    third_pkl = ext_msa / "UNLISTED_THIRD.pkl.xz"
+    _write_pkl(third_pkl, [seq_c, "MKTAYVAKQRQI", "MKTAYLAKQRQI"])
+
+    disc_before = discover_run_chain_msas(
+        run_dir, [struct[0]["A"], struct[0]["B"], struct[0]["C"]], msa_dirs=[ext_msa]
+    )
+    assert set(disc_before) == {"A", "B", "C"}
+    assert len(disc_before["C"][0]) == 3
+
+    settings = cache.ScoringSettings(msa_dirs=(str(ext_msa.resolve()),), auto_features=False)
+    req_before = cache.request_identity(
+        run_dir, csv_path, settings=settings, cache_validation=cache_validation
+    )
+    assert str(third_pkl.resolve()) in req_before["external_inputs"]
+
+    st_before = third_pkl.stat()
+    _write_pkl(third_pkl, [seq_c, "MKTAYVAKQRQI"])  # homolog depth drops from 3 to 2
+    if cache_validation == "stat":
+        os.utime(third_pkl, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 2_000_000_000))
+
+    disc_after = discover_run_chain_msas(
+        run_dir, [struct[0]["A"], struct[0]["B"], struct[0]["C"]], msa_dirs=[ext_msa]
+    )
+    assert len(disc_after["C"][0]) == 2
+    req_after = cache.request_identity(
+        run_dir, csv_path, settings=settings, cache_validation=cache_validation
+    )
+    assert req_after != req_before
+
+
+def test_direct_a3m_gapped_query_projects_columns_without_residue_shift(tmp_path: Path) -> None:
+    from alphajudge.biophysics.conservation import parse_a3m_clean
+
+    seq_a = "ARNDCEQGHILK"
+    seq_b = "DFPWTYVALKRE"
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
+
+    gapped_a3m = tmp_path / "chainA_gapped.a3m"
+    gapped_a3m.write_text(
+        ">query\nARND--CEQGHILK\n"
+        ">h1\nARNDWWCEQGWILK\n"
+        ">h2\nARNDYYCEQGYILK\n"
+        ">h3\nARNDPPCEQGFILK\n"
+    )
+    ungapped_a3m = tmp_path / "chainA_ungapped.a3m"
+    ungapped_a3m.write_text(
+        ">query\nARNDCEQGHILK\n"
+        ">h1\nARNDCEQGWILK\n"
+        ">h2\nARNDCEQGYILK\n"
+        ">h3\nARNDCEQGFILK\n"
+    )
+    chain_b_a3m = tmp_path / "chainB.a3m"
+    chain_b_a3m.write_text(
+        f">query\n{seq_b}\n"
+        ">h1\nDFPWTYVALKRD\n"
+        ">h2\nDFPWTYVALKRQ\n"
+        ">h3\nDFPWTYVALKRN\n"
+    )
+
+    parsed_gapped = parse_a3m_clean(gapped_a3m.read_text())
+    parsed_ungapped = parse_a3m_clean(ungapped_a3m.read_text())
+    assert [s for _, s in parsed_gapped] == [s for _, s in parsed_ungapped]
+
+    run_dir = tmp_path / "empty_run"
+    run_dir.mkdir()
+    disc_gap = discover_run_chain_msas(
+        run_dir, [struct[0]["A"], struct[0]["B"]], msa_dirs=[gapped_a3m, chain_b_a3m]
+    )
+    disc_ungap = discover_run_chain_msas(
+        run_dir, [struct[0]["A"], struct[0]["B"]], msa_dirs=[ungapped_a3m, chain_b_a3m]
+    )
+    assert set(disc_gap) == {"A", "B"}
+    evo_gap = score_interface_conservation(
+        list(struct[0]["A"]), list(struct[0]["B"]), disc_gap["A"], disc_gap["B"], rate4site_mode="off"
+    )
+    evo_ungap = score_interface_conservation(
+        list(struct[0]["A"]), list(struct[0]["B"]), disc_ungap["A"], disc_ungap["B"], rate4site_mode="off"
+    )
+    assert evo_gap.henikoff_jsd_score == pytest.approx(evo_ungap.henikoff_jsd_score)
+
+
+def test_foldseek_corrupt_query_row_returns_nan_without_poisoning_valid_queries(tmp_path: Path) -> None:
+    def _mk_row(q: str, t: str, fid: str, bits: str, qtm: str, cqtm: str, aid: str, qlen: str, prob: str) -> str:
+        cols = [""] * 24
+        cols[0], cols[1], cols[2], cols[5], cols[7], cols[9], cols[11], cols[15], cols[17] = (
+            q, t, fid, bits, qtm, cqtm, aid, qlen, prob,
+        )
+        return "\t".join(cols)
+
+    hits = tmp_path / "hits.tsv"
+    hits.write_text(
+        "\n".join([
+            _mk_row("q000000_A", "1xyz_X", "0.22", "180", "0.80", "0.86", "1", "100", "0.95"),
+            _mk_row("q000000_B", "1xyz_Y", "0.24", "160", "0.78", "0.86", "1", "100", "0.92"),
+            "q000002_A\ttruncated_corrupt_row",
+        ]) + "\n"
+    )
+    res = parse_foldseek_multimer_hits_for_remote_cotm(hits, ["q000000", "q000001", "q000002"])
+    assert res["q000000"] > 0.25
+    assert res["q000001"] == 0.0  # genuine 0-hit query remains measured 0.0
+    assert math.isnan(res["q000002"])  # corrupt row yields NaN, not 0.0
+
+
+def test_voroif_malformed_numeric_or_edge_bounds_returns_nan(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
+    from alphajudge.external_scores import V2_LINK_COLS, V2_RAW_COLS_TO_COEFF
+
+    node_cols = ["area", *V2_RAW_COLS_TO_COEFF]
+    node_stats = {c: (0.0, 1.0) for c in node_cols}
+    node_stats.update({f"{c}_coeff": (0.0, 1.0) for c in V2_RAW_COLS_TO_COEFF})
+    link_stats = {c: (0.0, 1.0) for c in V2_LINK_COLS}
+
+    nodes_bad_num = tmp_path / "bad_num_nodes"
+    nodes_bad_num.write_text(
+        " ".join(node_cols) + "\n" + " ".join(["not_a_float"] + ["1.0"] * (len(node_cols) - 1)) + "\n"
+    )
+    links_empty = tmp_path / "empty_links"
+    assert math.isnan(score_single_voroif_v2_graph(nodes_bad_num, links_empty, node_stats, link_stats, []))
+
+    nodes_ok = tmp_path / "ok_nodes"
+    nodes_ok.write_text(" ".join(node_cols) + "\n" + " ".join(["2.0"] * len(node_cols)) + "\n")
+    links_oob = tmp_path / "oob_links"
+    links_oob.write_text(
+        "ir_contact_index1 ir_contact_index2 " + " ".join(V2_LINK_COLS) + "\n"
+        + "0 99 " + " ".join(["0.5"] * len(V2_LINK_COLS)) + "\n"
+    )
+    assert math.isnan(score_single_voroif_v2_graph(nodes_ok, links_oob, node_stats, link_stats, []))
+
+
+def test_transient_rate4site_failure_not_memoized_and_marks_cache_incomplete(tmp_path: Path) -> None:
+    seq_a = "ARNDCEQGHILK"
+    seq_b = "DFPWTYVALKRE"
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
+
+    run_dir = tmp_path / "af2_transient_r4s"
+    (run_dir / "msas/A").mkdir(parents=True)
+    (run_dir / "msas/B").mkdir(parents=True)
+    model_name = "model_1_multimer_v3_pred_0"
+    writer = PDBIO()
+    writer.set_structure(struct)
+    writer.save(str(run_dir / f"relaxed_{model_name}.pdb"))
+    (run_dir / "ranking_debug.json").write_text(json.dumps({"order": [model_name]}))
+    pae = np.full((24, 24), 1.5, dtype=np.float32)
+    with gzip.open(run_dir / f"result_{model_name}.pkl.gz", "wb") as fh:
+        pickle.dump({"predicted_aligned_error": pae, "iptm": 0.75, "ptm": 0.75}, fh)
+
+    rng = np.random.default_rng(7)
+    alphabet = list("ACDEFGHIKLMNPQRSTVWY")
+    for cid, q in (("A", seq_a), ("B", seq_b)):
+        lines = [f">query\n{q}\n"]
+        for k in range(12):
+            mut = list(q)
+            mut[k % len(q)] = alphabet[int(rng.integers(0, 20))]
+            mut[(k + 5) % len(q)] = alphabet[int(rng.integers(0, 20))]
+            lines.append(f">h{k}\n{''.join(mut)}\n")
+        (run_dir / f"msas/{cid}/hits.a3m").write_text("".join(lines))
+
+    state_flag = tmp_path / "r4s_should_succeed"
+    flaky_r4s = tmp_path / "flaky_rate4site"
+    flaky_r4s.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        f"if not pathlib.Path({str(state_flag)!r}).exists():\n"
+        "    sys.exit(1)\n"
+        "args = sys.argv[1:]\n"
+        "s_file = args[args.index('-s') + 1]\n"
+        "o_file = args[args.index('-o') + 1]\n"
+        "y_file = args[args.index('-y') + 1]\n"
+        "q = [ln.strip() for ln in open(s_file) if ln.strip() and not ln.startswith('>')][0]\n"
+        "with open(o_file, 'w') as fo, open(y_file, 'w') as fy:\n"
+        "    for i, ch in enumerate(q, 1):\n"
+        "        fo.write(f'{i:4d} {ch} {-0.8:8.4f} [-1.2000, -0.4000] 0.2500 10/10\\n')\n"
+        "        fy.write(f'{i:4d} {ch} {0.35:8.4f} [0.1000, 0.6000] 0.1000 10/10\\n')\n"
+    )
+    flaky_r4s.chmod(flaky_r4s.stat().st_mode | stat.S_IEXEC)
+
+    _MONOMER_TRACK_CACHE.clear()
+    out1 = runner.process(
+        str(run_dir), 8.0, 100.0, "best",
+        skip_pae_png=True,
+        rate4site_mode="on",
+        rate4site_bin=flaky_r4s,
+    )
+    assert len(_MONOMER_TRACK_CACHE) == 0
+    rows1 = list(csv.DictReader(out1.open()))
+    assert math.isnan(float(rows1[0]["interface_consurf_evo_score"]))
+    assert math.isfinite(float(rows1[0]["interface_henikoff_jsd_score"]))
+    manifest1 = json.loads(cache.manifest_path(out1).read_text())
+    assert manifest1["complete"] is False
+
+    # Flip external binary state without touching any files -> retry must NOT reuse incomplete cache
+    state_flag.write_text("ok")
+    out2 = runner.process(
+        str(run_dir), 8.0, 100.0, "best",
+        skip_pae_png=True,
+        rate4site_mode="on",
+        rate4site_bin=flaky_r4s,
+    )
+    rows2 = list(csv.DictReader(out2.open()))
+    assert math.isfinite(float(rows2[0]["interface_consurf_evo_score"]))
+    manifest2 = json.loads(cache.manifest_path(out2).read_text())
+    assert manifest2["complete"] is True
+
+
+@pytest.mark.parametrize("cache_validation", ["stat", "content"])
+def test_inplace_external_binary_edit_invalidates_cache(tmp_path: Path, cache_validation: str) -> None:
+    run_dir = tmp_path / "run_inplace_bin"
+    run_dir.mkdir()
+    (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
+    csv_path = run_dir / "interfaces.csv"
+
+    sc_bin = tmp_path / "sc_inplace"
+    sc_bin.write_text("#!/bin/sh\n# v1\nexit 0\n")
+    sc_bin.chmod(0o755)
+
+    settings = _build_scoring_settings(
+        AF2Parser(),
+        ParseOptions(),
+        contact_thresh=8.0,
+        pae_filter=100.0,
+        models_to_analyse="best",
+        ipsae_pae_cutoff=10.0,
+        skip_biophysical_scores=False,
+        metascore_prior=0.01,
+        sc_backend="ccp4",
+        ccp4_sc_bin=sc_bin,
+        rate4site_mode="off",
+    )
+    req1 = cache.request_identity(run_dir, csv_path, settings=settings, cache_validation=cache_validation)
+    assert str(sc_bin.resolve()) in req1["external_tools"]
+
+    st0 = sc_bin.stat()
+    sc_bin.write_text("#!/bin/sh\n# v2\nexit 0\n")  # same byte length, different content!
+    assert sc_bin.stat().st_size == st0.st_size
+    new_mtime = st0.st_mtime_ns if cache_validation == "content" else st0.st_mtime_ns + 2_000_000_000
+    os.utime(sc_bin, ns=(st0.st_atime_ns, new_mtime))
+
+    req2 = cache.request_identity(run_dir, csv_path, settings=settings, cache_validation=cache_validation)
+    assert req2 != req1

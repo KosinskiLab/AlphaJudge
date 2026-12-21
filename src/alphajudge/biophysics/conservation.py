@@ -96,6 +96,7 @@ class InterfaceConservationResult:
     henikoff_jsd_score: float
     consurf_evo_score: float
     neff_min: float
+    rate4site_failed: bool = False
 
 
 def _open_text_maybe_compressed(path: Path):
@@ -117,21 +118,27 @@ def _open_binary_maybe_compressed(path: Path):
 
 
 def parse_a3m_clean(text: str, expected_len: int | None = None) -> list[tuple[str, str]]:
-    """Parse A3M/FASTA text into ``(header, gap-aligned uppercase sequence)``."""
-    out: list[tuple[str, str]] = []
+    """
+    Parse A3M/FASTA text into ``(header, gap-aligned uppercase sequence)``.
+
+    If the query (first) sequence contains ``-`` gap columns, projects every aligned
+    row onto the non-gap query columns so residue indices always match the ungapped
+    query sequence 1-for-1.
+    """
+    raw_out: list[tuple[str, str]] = []
     header: str | None = None
     parts: list[str] = []
-    target_len = expected_len
+    raw_target_len: int | None = None
 
     def _commit(h: str, p: list[str]) -> None:
-        nonlocal target_len
+        nonlocal raw_target_len
         seq = _STRIP_INSERT_RE.sub("", "".join(p)).upper()
         if not seq:
             return
-        if target_len is None:
-            target_len = len(seq)
-        if len(seq) == target_len:
-            out.append((h, seq))
+        if raw_target_len is None:
+            raw_target_len = len(seq)
+        if len(seq) == raw_target_len:
+            raw_out.append((h, seq))
 
     for raw_line in text.splitlines():
         if not raw_line or raw_line.startswith("#") or raw_line.startswith("\x00"):
@@ -141,7 +148,7 @@ def parse_a3m_clean(text: str, expected_len: int | None = None) -> list[tuple[st
         if raw_line.startswith(">"):
             if header is not None:
                 _commit(header, parts)
-            header = raw_line[1:].strip() or f"seq_{len(out)}"
+            header = raw_line[1:].strip() or f"seq_{len(raw_out)}"
             parts = []
         else:
             s = raw_line.strip()
@@ -149,7 +156,20 @@ def parse_a3m_clean(text: str, expected_len: int | None = None) -> list[tuple[st
                 parts.append(s)
     if header is not None:
         _commit(header, parts)
-    return out
+
+    if not raw_out:
+        return []
+    q0 = raw_out[0][1]
+    if "-" in q0:
+        keep_idx = [i for i, ch in enumerate(q0) if ch != "-"]
+        if not keep_idx:
+            return []
+        if expected_len is not None and len(keep_idx) != expected_len:
+            return []
+        return [(h, "".join(seq[i] for i in keep_idx)) for h, seq in raw_out]
+    if expected_len is not None and len(q0) != expected_len:
+        return []
+    return raw_out
 
 
 def align_struct_seq_to_monomer(seq_struct: str, seq_mono: str) -> np.ndarray | None:
@@ -416,6 +436,7 @@ def _run_rate4site_on_alignment(
     if len(records) < 4 or L == 0:
         return {
             "has_r4s": 0,
+            "failed": 0,
             "r4s_norm": np.zeros(L, dtype=np.float32),
             "r4s_std": np.full(L, 5.0, dtype=np.float32),
             "r4s_orig": np.ones(L, dtype=np.float32),
@@ -451,6 +472,7 @@ def _run_rate4site_on_alignment(
                         orig_s = np.nan_to_num(orig_s, nan=1.0)
                     return {
                         "has_r4s": 1,
+                        "failed": 0,
                         "r4s_norm": norm_s,
                         "r4s_std": np.nan_to_num(norm_std, nan=1.0),
                         "r4s_orig": orig_s,
@@ -458,6 +480,7 @@ def _run_rate4site_on_alignment(
 
     return {
         "has_r4s": 0,
+        "failed": 1,
         "r4s_norm": np.zeros(L, dtype=np.float32),
         "r4s_std": np.full(L, 5.0, dtype=np.float32),
         "r4s_orig": np.ones(L, dtype=np.float32),
@@ -513,6 +536,7 @@ def _compute_monomer_profile(
         m2_rate = empty_r
         m3_rate = empty_r
 
+    r4s_failed = bool(m2_rate.get("failed", 0)) or bool(m3_rate.get("failed", 0))
     profile = {
         "m2_jsd": m2_fast["jsd"],
         "m2_blosum": m2_fast["blosum"],
@@ -524,10 +548,12 @@ def _compute_monomer_profile(
         "m3_neff_pos": m3_fast["neff_pos"],
         "m3_has_r4s": int(m3_rate["has_r4s"]),
         "m3_r4s_norm": m3_rate["r4s_norm"],
+        "r4s_failed": int(r4s_failed),
     }
-    while len(_MONOMER_TRACK_CACHE) >= _MONOMER_TRACK_CACHE_MAX:
-        del _MONOMER_TRACK_CACHE[next(iter(_MONOMER_TRACK_CACHE))]
-    _MONOMER_TRACK_CACHE[cache_key] = profile
+    if not r4s_failed:
+        while len(_MONOMER_TRACK_CACHE) >= _MONOMER_TRACK_CACHE_MAX:
+            del _MONOMER_TRACK_CACHE[next(iter(_MONOMER_TRACK_CACHE))]
+        _MONOMER_TRACK_CACHE[cache_key] = profile
     return profile
 
 
@@ -729,6 +755,37 @@ def _trusted_sibling_features_dirs(
     return out
 
 
+def _enumerate_pkl_candidates(
+    root: Path,
+    name_tokens: Sequence[str],
+    *,
+    allow_broad_scan: bool,
+) -> list[Path]:
+    """Shared monomer feature-pickle candidate enumeration for discovery and cache validation."""
+    if root.is_file():
+        return [root] if ".pkl" in root.name.lower() else []
+    if not root.is_dir():
+        return []
+    cand_pkls: list[Path] = []
+    seen_pkls: set[Path] = set()
+    for tok in name_tokens:
+        for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
+            exact = root / f"{tok}{ext}"
+            if exact.is_file() and exact not in seen_pkls:
+                cand_pkls.append(exact)
+                seen_pkls.add(exact)
+        for pref in sorted(root.glob(f"{tok}*.pkl*"))[:8]:
+            if pref.is_file() and not pref.name.startswith("result_") and pref not in seen_pkls:
+                cand_pkls.append(pref)
+                seen_pkls.add(pref)
+    if allow_broad_scan:
+        for pp in sorted(p for p in root.glob("*.pkl*") if not p.name.startswith("result_"))[:64]:
+            if pp.is_file() and pp not in seen_pkls:
+                cand_pkls.append(pp)
+                seen_pkls.add(pp)
+    return cand_pkls
+
+
 def list_external_msa_candidate_files(
     run_dir: Path,
     msa_dirs: Sequence[str | Path] = (),
@@ -796,39 +853,16 @@ def list_external_msa_candidate_files(
         for a3m_p in sorted(ep.glob("*.a3m*")):
             _add(a3m_p)
 
-        # 3. Feature pickles (*.pkl*) matching pair-name tokens (plus bounded broad scan)
-        matched_pkls: list[Path] = []
-        seen_local: set[Path] = set()
-        for tok in name_tokens:
-            for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
-                exact = ep / f"{tok}{ext}"
-                if exact.is_file() and exact not in seen_local:
-                    matched_pkls.append(exact)
-                    seen_local.add(exact)
-            for pref in sorted(ep.glob(f"{tok}*.pkl*"))[:8]:
-                if pref.is_file() and not pref.name.startswith("result_") and pref not in seen_local:
-                    matched_pkls.append(pref)
-                    seen_local.add(pref)
-        if len(matched_pkls) < max(2, len(name_tokens)):
-            for pp in sorted(p for p in ep.glob("*.pkl*") if not p.name.startswith("result_"))[:64]:
-                if pp.is_file() and pp not in seen_local:
-                    matched_pkls.append(pp)
-                    seen_local.add(pp)
-        for pp in matched_pkls:
+        # 3. Feature pickles (*.pkl*) via shared candidate enumeration
+        for pp in _enumerate_pkl_candidates(ep, name_tokens, allow_broad_scan=True):
             _add(pp)
 
     # 4. Trusted AlphaPulldown sibling features/ directories (token-matched only)
     for resolved_feat in _trusted_sibling_features_dirs(resolved_run, auto_features=auto_features):
         if any(resolved_feat == r for r in explicit_roots):
             continue
-        for tok in name_tokens:
-            for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
-                exact = resolved_feat / f"{tok}{ext}"
-                if exact.is_file():
-                    _add(exact)
-            for pref in sorted(resolved_feat.glob(f"{tok}*.pkl*"))[:8]:
-                if pref.is_file() and not pref.name.startswith("result_"):
-                    _add(pref)
+        for pp in _enumerate_pkl_candidates(resolved_feat, name_tokens, allow_broad_scan=False):
+            _add(pp)
 
     candidates.sort(key=lambda p: str(p))
     return candidates
@@ -960,8 +994,8 @@ def discover_run_chain_msas(
             try:
                 with _open_text_maybe_compressed(root) as fh:
                     recs = parse_a3m_clean(fh.read())
-                if len(recs) > 1:
-                    _try_register(recs[0][1].replace("-", ""), recs, source_priority=prio)
+                if len(recs) > 1 and "-" not in recs[0][1]:
+                    _try_register(recs[0][1], recs, source_priority=prio)
             except Exception:
                 pass
             continue
@@ -1035,27 +1069,8 @@ def discover_run_chain_msas(
     for root, allow_broad_scan, prio in pkl_roots:
         if prio == 0 and len(found) == len(chain_targets):
             break
-        if root.is_file():
-            cand_pkls = [root] if ".pkl" in root.name.lower() else []
-        elif root.is_dir():
-            cand_pkls = []
-            seen_pkls: set[Path] = set()
-            for tok in name_tokens:
-                for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
-                    exact = root / f"{tok}{ext}"
-                    if exact.is_file() and exact not in seen_pkls:
-                        cand_pkls.append(exact)
-                        seen_pkls.add(exact)
-                for pref in sorted(root.glob(f"{tok}*.pkl*"))[:8]:
-                    if pref.is_file() and not pref.name.startswith("result_") and pref not in seen_pkls:
-                        cand_pkls.append(pref)
-                        seen_pkls.add(pref)
-            if allow_broad_scan and len(cand_pkls) < len(chain_targets):
-                for pp in sorted(p for p in root.glob("*.pkl*") if not p.name.startswith("result_"))[:64]:
-                    if pp.is_file() and pp not in seen_pkls:
-                        cand_pkls.append(pp)
-                        seen_pkls.add(pp)
-        else:
+        cand_pkls = _enumerate_pkl_candidates(root, name_tokens, allow_broad_scan=allow_broad_scan)
+        if not cand_pkls:
             continue
 
         for pp in cand_pkls:
@@ -1436,4 +1451,5 @@ def score_interface_conservation(
         henikoff_jsd_score=henikoff_jsd_score,
         consurf_evo_score=consurf_evo_score,
         neff_min=float(neff_min),
+        rate4site_failed=bool(profA.get("r4s_failed", 0) or profB.get("r4s_failed", 0)),
     )

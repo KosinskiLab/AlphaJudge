@@ -1177,7 +1177,12 @@ def generate_per_run_report(
     best_model = str(best.get("model_used") or "")
     other_models = [m for m in by_model if m and m != best_model]
 
-    pae_path = _find_pae_png(run_dir, best_model)
+    pae_cols_present = any(c in best for c in ("average_interface_pae", "interface_LIS", "interface_ipSAE"))
+    has_pae_data = (
+        not pae_cols_present
+        or any(_safe_float(best.get(c)) is not None for c in ("average_interface_pae", "interface_LIS", "interface_ipSAE"))
+    )
+    pae_path = _find_pae_png(run_dir, best_model) if has_pae_data else None
     # Pick the best model's rows for the per-interface slider pages; sort by
     # metascore descending so the strongest interface comes first.
     interface_rows = sorted(by_model.get(best_model, rows), key=_meta_sort_key, reverse=True)

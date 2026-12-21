@@ -6,6 +6,7 @@ import csv
 from dataclasses import dataclass
 from functools import partial
 import logging
+import math
 import os
 from pathlib import Path
 import shutil
@@ -163,10 +164,21 @@ def _build_scoring_settings(
     )
 
 
+_PAE_PNG_UNAVAILABLE = "unavailable"
+
+
+def _fails_pae_filter(avg_pae: float, pae_filter: float) -> bool:
+    """Interfaces without PAE pass the default 100 A no-op cutoff, but fail restrictive cutoffs."""
+    if math.isnan(avg_pae):
+        return pae_filter < 100.0
+    return avg_pae > pae_filter
+
+
 def _write_pae_png(path: Path, confidence, chain_boundaries: list[float]) -> dict | None:
     """Rendering is optional output and must never invalidate scored rows."""
     if confidence.pae_matrix is None:
-        return None
+        path.unlink(missing_ok=True)
+        return {"status": _PAE_PNG_UNAVAILABLE}
     try:
         result = render_pae_png(path, confidence.pae_matrix,
                                 chain_boundaries=chain_boundaries, figsize=(8, 8))
@@ -182,6 +194,8 @@ def _write_pae_png(path: Path, confidence, chain_boundaries: list[float]) -> dic
 
 
 def _png_is_current(path: Path, fingerprint: dict | None) -> bool:
+    if isinstance(fingerprint, dict) and fingerprint.get("status") == _PAE_PNG_UNAVAILABLE:
+        return not path.exists()
     try:
         return fingerprint == cache.file_fingerprint(path)
     except OSError:
@@ -362,6 +376,7 @@ def _score_run(
     r4s_bin = settings.rate4site_bin or None
 
     def _build_model_rows(m: str, confidence, global_score: float, surviving: list) -> list[dict]:
+        nonlocal complete
         model_rows = []
         for ikey, iface in surviving:
             evo_res = None
@@ -377,6 +392,14 @@ def _score_run(
                         rate4site_bin=r4s_bin,
                         rate4site_mode=r4s_mode,
                     )
+                    if evo_res.rate4site_failed:
+                        complete = False
+            fs_val = fs_scores.get(ikey, float("nan"))
+            vo_val = vo_scores.get(ikey, float("nan"))
+            if settings.foldseek_pdb_db and math.isnan(fs_val):
+                complete = False
+            if settings.voroif_enabled and math.isnan(vo_val):
+                complete = False
             model_rows.append(
                 _interface_row(
                     job,
@@ -391,8 +414,8 @@ def _score_run(
                     sc_backend=settings.sc_backend,
                     ccp4_sc_bin=ccp4_sc_bin,
                     conservation=evo_res,
-                    foldseek_remote_cotm=fs_scores.get(ikey, float("nan")),
-                    voroif_top30_pcad=vo_scores.get(ikey, float("nan")),
+                    foldseek_remote_cotm=fs_val,
+                    voroif_top30_pcad=vo_val,
                 )
             )
         return model_rows
@@ -428,7 +451,7 @@ def _score_run(
             for iface in comp.interfaces:
                 if iface.num_intf_residues == 0:
                     continue
-                if iface.average_interface_pae > pae_filter:
+                if _fails_pae_filter(iface.average_interface_pae, pae_filter):
                     dropped_by_pae += 1
                     continue
                 ikey = f"{run_key_prefix}::{m}::{iface.label}"
@@ -456,22 +479,30 @@ def _score_run(
             logger.exception("error processing model %s in %s", m, d)
 
     if ext_items_fs and settings.foldseek_pdb_db:
-        fs_scores.update(
-            score_foldseek_multimer_interfaces(
-                ext_items_fs,
-                settings.foldseek_pdb_db,
-                foldseek_bin=foldseek_bin,
-                threads=external_threads,
+        try:
+            fs_scores.update(
+                score_foldseek_multimer_interfaces(
+                    ext_items_fs,
+                    settings.foldseek_pdb_db,
+                    foldseek_bin=foldseek_bin,
+                    threads=external_threads,
+                )
             )
-        )
+        except Exception:
+            complete = False
+            logger.exception("Foldseek-Multimer scoring failed in %s; leaving external column NaN", d)
     if ext_items_vo and settings.voroif_enabled:
-        vo_scores.update(
-            score_voroif_gnn_interfaces(
-                ext_items_vo,
-                voroif_dir=voroif_dir,
-                threads=external_threads,
+        try:
+            vo_scores.update(
+                score_voroif_gnn_interfaces(
+                    ext_items_vo,
+                    voroif_dir=voroif_dir,
+                    threads=external_threads,
+                )
             )
-        )
+        except Exception:
+            complete = False
+            logger.exception("VoroIF-GNN-v2 scoring failed in %s; leaving external column NaN", d)
 
     for m, confidence, global_score, surviving in staged_models:
         try:
@@ -861,7 +892,7 @@ def _prebatch_external_scores(
                 structure, confidence = run.load_model(m)
                 comp = Complex(structure, confidence, contact_thresh, pae_filter, ipsae_pae_cutoff)
                 for iface in comp.interfaces:
-                    if iface.num_intf_residues == 0 or iface.average_interface_pae > pae_filter:
+                    if iface.num_intf_residues == 0 or _fails_pae_filter(iface.average_interface_pae, pae_filter):
                         continue
                     ikey = f"{prefix}::{m}::{iface.label}"
                     ikey_to_run[ikey] = prefix
@@ -874,21 +905,27 @@ def _prebatch_external_scores(
 
     fs_by_run: dict[str, dict[str, float]] = {}
     if fs_items and foldseek_pdb_db:
-        fs_all = score_foldseek_multimer_interfaces(
-            fs_items, foldseek_pdb_db, foldseek_bin=foldseek_bin, threads=threads  # type: ignore[arg-type]
-        )
-        for ikey, val in fs_all.items():
-            rk = ikey_to_run.get(ikey)
-            if rk is not None:
-                fs_by_run.setdefault(rk, {})[ikey] = val
+        try:
+            fs_all = score_foldseek_multimer_interfaces(
+                fs_items, foldseek_pdb_db, foldseek_bin=foldseek_bin, threads=threads  # type: ignore[arg-type]
+            )
+            for ikey, val in fs_all.items():
+                rk = ikey_to_run.get(ikey)
+                if rk is not None:
+                    fs_by_run.setdefault(rk, {})[ikey] = val
+        except Exception:
+            logger.warning("Prebatched Foldseek-Multimer failed; workers will retry per run", exc_info=True)
 
     vo_by_run: dict[str, dict[str, float]] = {}
     if vo_items:
-        vo_all = score_voroif_gnn_interfaces(vo_items, voroif_dir=voroif_dir, threads=threads)
-        for ikey, val in vo_all.items():
-            rk = ikey_to_run.get(ikey)
-            if rk is not None:
-                vo_by_run.setdefault(rk, {})[ikey] = val
+        try:
+            vo_all = score_voroif_gnn_interfaces(vo_items, voroif_dir=voroif_dir, threads=threads)
+            for ikey, val in vo_all.items():
+                rk = ikey_to_run.get(ikey)
+                if rk is not None:
+                    vo_by_run.setdefault(rk, {})[ikey] = val
+        except Exception:
+            logger.warning("Prebatched VoroIF-GNN-v2 failed; workers will retry per run", exc_info=True)
 
     return fs_by_run, vo_by_run, pre_req_by_run
 

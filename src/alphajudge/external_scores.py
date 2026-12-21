@@ -188,6 +188,8 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
                     report_chains[(parts[0], aid)] = t_chs
 
     grouped: dict[tuple[str, int], dict[str, tuple]] = defaultdict(dict)
+    corrupt_qids: set[str] = set()
+    unattributed_corrupt = 0
     non_empty_lines = 0
     parsed_lines = 0
     with hits_tsv.open(errors="replace") as fh:
@@ -196,7 +198,19 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
                 continue
             non_empty_lines += 1
             p = line.rstrip("\n").split("\t")
-            if len(p) < 24:
+            qf = p[0] if p else ""
+            if qf.endswith("_A"):
+                cand_qid, qch = qf[:-2], "A"
+            elif qf.endswith("_B"):
+                cand_qid, qch = qf[:-2], "B"
+            else:
+                cand_qid, qch = "", ""
+
+            if len(p) < 24 or not qch:
+                if cand_qid in qid_set:
+                    corrupt_qids.add(cand_qid)
+                else:
+                    unattributed_corrupt += 1
                 continue
             try:
                 aid = int(p[11])
@@ -210,24 +224,28 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
                     float(p[17]),    # 6: prob
                 )
             except (ValueError, IndexError):
+                if cand_qid in qid_set:
+                    corrupt_qids.add(cand_qid)
+                else:
+                    unattributed_corrupt += 1
                 continue
             parsed_lines += 1
-            qf = p[0]
-            if qf.endswith("_A"):
-                qid, qch = qf[:-2], "A"
-            elif qf.endswith("_B"):
-                qid, qch = qf[:-2], "B"
-            else:
+            if cand_qid not in qid_set:
                 continue
-            if qid not in qid_set:
-                continue
-            prev = grouped[(qid, aid)].get(qch)
+            prev = grouped[(cand_qid, aid)].get(qch)
             if prev is None or rec[2] > prev[2]:
-                grouped[(qid, aid)][qch] = rec
+                grouped[(cand_qid, aid)][qch] = rec
     if non_empty_lines > 0 and parsed_lines == 0:
         raise ValueError(
             f"Malformed Foldseek multimer hits TSV (0 valid rows out of {non_empty_lines}): {hits_tsv}"
         )
+    if unattributed_corrupt > 0:
+        logger.warning(
+            "Foldseek TSV %s contained %d unattributed malformed row(s); marking batch scores NaN",
+            hits_tsv,
+            unattributed_corrupt,
+        )
+        return {qid: float("nan") for qid in query_ids}
 
     for (qid, aid), ch_dict in grouped.items():
         if "A" not in ch_dict or "B" not in ch_dict:
@@ -255,6 +273,10 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
         s_cotm = float(co_tm * prob_ab * math.log1p(min_bits))
         if s_cotm > scores[qid]:
             scores[qid] = s_cotm
+
+    for bad_q in corrupt_qids:
+        logger.warning("Foldseek TSV %s had malformed row(s) for query %s; returning NaN", hits_tsv, bad_q)
+        scores[bad_q] = float("nan")
 
     return scores
 
@@ -457,41 +479,54 @@ def score_single_voroif_v2_graph(
     import torch
 
     device = torch.device("cpu")
-    raw_area = np.asarray([float(v) for v in dt["area"]], dtype=np.float64)
-    safe_area = np.where(raw_area > 0.0, raw_area, 1e-12)
+    try:
+        raw_area = np.asarray([float(v) for v in dt["area"]], dtype=np.float64)
+        if not np.all(np.isfinite(raw_area)):
+            raise ValueError("non-finite area value")
+        safe_area = np.where(raw_area > 0.0, raw_area, 1e-12)
 
-    m_a, sd_a = node_stats["area"]
-    area_z = np.clip((raw_area - m_a) / sd_a, -5.0, 5.0)
-    feat_arrays = [area_z]
+        m_a, sd_a = node_stats["area"]
+        area_z = np.clip((raw_area - m_a) / sd_a, -5.0, 5.0)
+        feat_arrays = [area_z]
 
-    raw_cache: dict[str, np.ndarray] = {}
-    for c in V2_RAW_COLS_TO_COEFF:
-        vals = np.asarray([float(v) for v in dt[c]], dtype=np.float64)
-        raw_cache[c] = vals
-        mc, sdc = node_stats[c]
-        feat_arrays.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
+        raw_cache: dict[str, np.ndarray] = {}
+        for c in V2_RAW_COLS_TO_COEFF:
+            vals = np.asarray([float(v) for v in dt[c]], dtype=np.float64)
+            if not np.all(np.isfinite(vals)):
+                raise ValueError(f"non-finite {c} value")
+            raw_cache[c] = vals
+            mc, sdc = node_stats[c]
+            feat_arrays.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
 
-    for c in V2_RAW_COLS_TO_COEFF:
-        mc, sdc = node_stats[f"{c}_coeff"]
-        vals = raw_cache[c] / safe_area
-        feat_arrays.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
+        for c in V2_RAW_COLS_TO_COEFF:
+            mc, sdc = node_stats[f"{c}_coeff"]
+            vals = raw_cache[c] / safe_area
+            feat_arrays.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
 
-    x_t = torch.from_numpy(np.column_stack(feat_arrays).astype(np.float32)).to(device)
+        x_t = torch.from_numpy(np.column_stack(feat_arrays).astype(np.float32)).to(device)
 
-    dl = _read_whitespace_table(links_path)
-    if dl and dl.get("ir_contact_index1"):
-        e0 = [int(v) for v in dl["ir_contact_index1"]]
-        e1 = [int(v) for v in dl["ir_contact_index2"]]
-        edge_index = torch.tensor([e0, e1], dtype=torch.long, device=device)
-        e_cols = []
-        for c in V2_LINK_COLS:
-            mc, sdc = link_stats[c]
-            vals = np.asarray([float(v) for v in dl[c]], dtype=np.float64)
-            e_cols.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
-        edge_attr = torch.from_numpy(np.column_stack(e_cols).astype(np.float32)).to(device)
-    else:
-        edge_index = torch.empty((2, 0), dtype=torch.long, device=device)
-        edge_attr = torch.empty((0, 4), dtype=torch.float32, device=device)
+        dl = _read_whitespace_table(links_path)
+        if dl and dl.get("ir_contact_index1"):
+            n_nodes = int(x_t.size(0))
+            e0 = [int(v) for v in dl["ir_contact_index1"]]
+            e1 = [int(v) for v in dl["ir_contact_index2"]]
+            if any(idx < 0 or idx >= n_nodes for idx in (*e0, *e1)):
+                raise ValueError("edge index out of node bounds")
+            edge_index = torch.tensor([e0, e1], dtype=torch.long, device=device)
+            e_cols = []
+            for c in V2_LINK_COLS:
+                mc, sdc = link_stats[c]
+                vals = np.asarray([float(v) for v in dl[c]], dtype=np.float64)
+                if not np.all(np.isfinite(vals)):
+                    raise ValueError(f"non-finite link {c} value")
+                e_cols.append(np.clip((vals - mc) / sdc, -5.0, 5.0))
+            edge_attr = torch.from_numpy(np.column_stack(e_cols).astype(np.float32)).to(device)
+        else:
+            edge_index = torch.empty((2, 0), dtype=torch.long, device=device)
+            edge_attr = torch.empty((0, 4), dtype=torch.float32, device=device)
+    except (ValueError, KeyError, IndexError) as exc:
+        logger.warning("Malformed VoroIF graph data in %s: %s", nodes_path, exc)
+        return float("nan")
 
     area_post = np.maximum(1e-5, area_z * V2_AREA_SD + V2_AREA_MEAN)
     with torch.no_grad():

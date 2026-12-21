@@ -129,3 +129,43 @@ def test_boltz2_missing_pae_emits_nan_and_does_not_corrupt_metascore(tmp_path):
     assert row["metascore_v4_regime"] == "without_cp"
     assert 0.0 <= float(row["interface_meta_score_v4"]) <= 1.0
     assert 0.0 < float(row["interface_meta_posterior_v4"]) < 1.0
+
+
+def test_boltz2_missing_pae_cleans_stale_png_and_respects_pae_filter(tmp_path, monkeypatch):
+    from alphajudge import report
+
+    run_dir, _, _ = _write_run(tmp_path, ("A", "B", "L"))
+    (run_dir / f"pae_{MODEL}.npz").unlink()
+    stale_png = run_dir / f"pae_{MODEL}.png"
+    stale_png.write_bytes(b"stale-png-bytes")
+
+    # Default pae_filter=100.0 keeps missing-PAE interfaces and deletes stale PAE PNGs
+    out = process(str(run_dir), 8.0, 100.0, "best", skip_pae_png=False, skip_biophysical_scores=True)
+    assert not stale_png.exists()
+    with out.open() as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 1
+
+    # Warm-cache hit still treats missing PAE PNG as current (no crash or re-create)
+    out2 = process(str(run_dir), 8.0, 100.0, "best", skip_pae_png=False, skip_biophysical_scores=True)
+    assert out2 == out
+    assert not stale_png.exists()
+
+    # Even if a rogue stale PNG exists on disk, report generation ignores it when PAE columns are NaN
+    stale_png.write_bytes(b"rogue-stale-png")
+    captured_pae = []
+    orig_page = report._complex_evidence_page
+
+    def _spy_page(*args, **kwargs):
+        captured_pae.append(kwargs.get("pae_path"))
+        return orig_page(*args, **kwargs)
+
+    monkeypatch.setattr(report, "_complex_evidence_page", _spy_page)
+    pdf_path = run_dir / "report.pdf"
+    assert report.generate_per_run_report(run_dir, csv_name=out.name, out_pdf=pdf_path) == pdf_path
+    assert captured_pae == [None]
+
+    # Restrictive --pae-filter (< 100 A) rejects interfaces without PAE
+    out_strict = process(str(run_dir), 8.0, 15.0, "best", skip_pae_png=True, skip_biophysical_scores=True)
+    with out_strict.open() as fh:
+        assert list(csv.DictReader(fh)) == []
