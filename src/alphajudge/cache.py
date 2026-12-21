@@ -43,6 +43,7 @@ class ScoringSettings:
     ccp4_sc_bin: str = ""
     foldseek_bin: str = ""
     voroif_dir: str = ""
+    auto_features: bool = True
 
     def __post_init__(self) -> None:
         import math
@@ -132,7 +133,7 @@ def request_identity(
     from .biophysics.conservation import list_external_msa_candidate_files
 
     external_inputs = {}
-    for ext_path in list_external_msa_candidate_files(directory, settings.msa_dirs):
+    for ext_path in list_external_msa_candidate_files(directory, settings.msa_dirs, auto_features=settings.auto_features):
         external_inputs[str(ext_path)] = (
             file_digest(ext_path) if cache_validation == "content" else file_fingerprint(ext_path)
         )

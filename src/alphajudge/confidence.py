@@ -32,7 +32,7 @@ def validate_pae(pae: np.ndarray, residue_count: int, *, source: str = "PAE") ->
 
 @dataclass(frozen=True)
 class Confidence:
-    pae_matrix: np.ndarray  # Keep as numpy array for memory efficiency (7-10x reduction)
+    pae_matrix: np.ndarray | None  # Keep as numpy array for memory efficiency (None when predictor omits PAE)
     max_pae: float
     iptm: float | None
     ptm: float | None
@@ -49,11 +49,6 @@ class Confidence:
     chain_pair_iptm_chain_ids: list[str] | None = None
     # AF3 global scores can include tokens excluded from interface scoring.
     global_confidence_scope: str = SCOPE_UNKNOWN
-    # Optional multi-shell 64-bin distogram probabilities (when 64-bin logits exist):
-    # tight <= 4.8125 A (bins 0..8), med 4.8125..7.9375 A (bins 9..18), ext10 7.9375..10.125 A (bins 19..25).
-    distogram_tight_matrix: np.ndarray | None = None
-    distogram_med_matrix: np.ndarray | None = None
-    distogram_ext10_matrix: np.ndarray | None = None
     source_backend: str | None = None
 
     def pair_iptm(

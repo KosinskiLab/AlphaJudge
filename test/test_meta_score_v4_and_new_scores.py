@@ -1,10 +1,12 @@
-"""Unit and integration tests for MIT core v4 scores, 20 A crop, external hooks, and meta_score_v4."""
+"""Unit and integration tests for MIT-clean Fisher Meta v4, 20 A crop, conservation, external hooks, and cache."""
 
 from __future__ import annotations
 
 import csv
 import gzip
+import io
 import json
+import lzma
 import math
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ from Bio.PDB import Atom, Chain, Model, PDBIO, Residue, Structure
 import numpy as np
 import pytest
 
-from alphajudge import cli, meta_score_v4, runner
+from alphajudge import cache, cli, meta_score_v4, runner
 from alphajudge.biophysics import (
     buried_surface_area,
     ccp4_shape_complementarity,
@@ -28,19 +30,25 @@ from alphajudge.biophysics import (
     shape_complementarity,
     write_interface_cropped_pdb,
 )
-from alphajudge.complex import Complex
-from alphajudge.confidence import Confidence
+from alphajudge.biophysics.conservation import (
+    _MONOMER_TRACK_CACHE,
+    _compute_monomer_profile,
+    safe_pickle_load,
+)
 from alphajudge.contact_probs import (
-    AF_STANDARD_64_BIN_EDGES,
     compute_actifptm_pgated,
     contact_probs_from_distogram,
-    distogram_shells_from_logits,
-    summarize_typed_distogram_block,
 )
 from alphajudge.external_scores import (
+    _load_voroif_v2_bundle,
     parse_foldseek_multimer_hits_for_remote_cotm,
     resolve_foldseek_db_prefix,
+    score_single_voroif_v2_graph,
 )
+from alphajudge.parsers import AF2Parser, ParseOptions
+from alphajudge.runner import _build_scoring_settings
+
+_AF_64_BIN_EDGES = np.linspace(2.3125, 21.6875, 63, dtype=float)
 
 
 def _build_protein_dimer(
@@ -90,21 +98,14 @@ def _build_protein_dimer(
     return struct
 
 
-def test_distogram_shells_and_actifptm_pgated_math() -> None:
+def test_actifptm_pgated_math() -> None:
     rng = np.random.default_rng(7)
     logits = rng.normal(size=(10, 10, 64)).astype(np.float32)
     logits = 0.5 * (logits + logits.transpose(1, 0, 2))
-    # Give interchain pair (2, 7) strong <4.8 A distogram contact
     logits[2, 7, :6] += 5.0
     logits[7, 2, :6] += 5.0
 
-    cp_ref = contact_probs_from_distogram(logits, AF_STANDARD_64_BIN_EDGES, 8.0)
-    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits, AF_STANDARD_64_BIN_EDGES)
-
-    np.testing.assert_allclose(p_cp8, cp_ref, rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(p_tight + p_med, p_cp8, rtol=1e-6, atol=1e-6)
-    assert np.all((p_ext10 >= 0.0) & (p_ext10 <= 1.0))
-
+    p_cp8 = contact_probs_from_distogram(logits, _AF_64_BIN_EDGES, 8.0)
     pae_good = np.full((10, 10), 2.0, dtype=float)
     pae_bad = np.full((10, 10), 25.0, dtype=float)
     idx1 = np.arange(0, 5)
@@ -113,47 +114,14 @@ def test_distogram_shells_and_actifptm_pgated_math() -> None:
     s_bad = compute_actifptm_pgated(pae_bad, p_cp8, idx1, idx2)
     assert 0.0 < s_bad < s_good <= 1.0
     assert math.isnan(compute_actifptm_pgated(pae_good, None, idx1, idx2))
+    assert math.isnan(compute_actifptm_pgated(None, p_cp8, idx1, idx2))
 
 
-def test_typed_bayesian_distogram_distinguishes_favorable_vs_repulsive_chemistry() -> None:
-    # Attractive salt-bridge/hydrophobic dimer vs repulsive like-charge dimer at identical <5 A distogram
-    fav_struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF")
-    rep_struct = _build_protein_dimer("DDDDDDDD", "EEEEEEEE")
-
-    logits = np.full((16, 16, 64), -3.0, dtype=np.float32)
-    logits[:8, 8:, :5] = 0.2   # moderate <4.8 A contact mass (unsaturated p_cp8 ~ 0.55)
-    logits[8:, :8, :5] = 0.2
-    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits)
-
-    idx1, idx2 = np.arange(8), np.arange(8, 16)
-    b_fav, nb_fav = summarize_typed_distogram_block(
-        p_cp8, idx1, idx2, list(fav_struct[0]["A"]), list(fav_struct[0]["B"]),
-        p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
-    )
-    b_rep, nb_rep = summarize_typed_distogram_block(
-        p_cp8, idx1, idx2, list(rep_struct[0]["A"]), list(rep_struct[0]["B"]),
-        p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
-    )
-    assert b_fav > b_rep + 0.10
-    assert math.isfinite(nb_fav) and math.isfinite(nb_rep)
-
-    # Seamless 2D <8 A fallback (when p_tight/p_med/p_ext10 are None, as in standard AF3 confidences.json)
-    b_fav_2d, nb_fav_2d = summarize_typed_distogram_block(
-        p_cp8, idx1, idx2, list(fav_struct[0]["A"]), list(fav_struct[0]["B"]), backend="af3",
-    )
-    b_rep_2d, _ = summarize_typed_distogram_block(
-        p_cp8, idx1, idx2, list(rep_struct[0]["A"]), list(rep_struct[0]["B"]), backend="af3",
-    )
-    assert b_fav_2d > b_rep_2d + 0.08
-    assert nb_fav_2d == pytest.approx(nb_fav)
-
-
-def test_pure_numpy_henikoff_jsd_and_optional_rate4site_mock(tmp_path: Path) -> None:
-    seq_a = "MKTAYIAKQRQISFVKSHFSRQLE"
+def test_pure_numpy_henikoff_jsd_and_optional_rate4site(tmp_path: Path) -> None:
+    seq_a = "MPVEEPLATLSSIPDSSADQAPPL"
     seq_b = "GDEVKAAQKLLEFVKSHFSRQLED"
-    struct = _build_protein_dimer(seq_a, seq_b, separation=4.6)
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
 
-    # Build synthetic A3M MSAs where central contacting residues are conserved and termini vary
     rng = np.random.default_rng(19)
     alphabet = list("ACDEFGHIKLMNPQRSTVWY")
 
@@ -162,7 +130,6 @@ def test_pure_numpy_henikoff_jsd_and_optional_rate4site_mock(tmp_path: Path) -> 
         for k in range(40):
             chars = list(q)
             for pos in range(len(q)):
-                # Keep central positions 6..18 conserved, mutate flanks
                 if pos < 5 or pos > 19:
                     chars[pos] = alphabet[int(rng.integers(0, 20))]
                 elif k % 7 == 0:
@@ -188,7 +155,6 @@ def test_pure_numpy_henikoff_jsd_and_optional_rate4site_mock(tmp_path: Path) -> 
     assert math.isnan(res_jsd.consurf_evo_score)
     assert res_jsd.neff_min > 2.0
 
-    # Create a mock rate4site executable emitting conserved negative EB rates in the central core
     mock_r4s = tmp_path / "rate4site"
     mock_r4s.write_text(
         f"#!{sys.executable}\n"
@@ -217,11 +183,26 @@ def test_pure_numpy_henikoff_jsd_and_optional_rate4site_mock(tmp_path: Path) -> 
     assert res_r4s.henikoff_jsd_score == pytest.approx(res_jsd.henikoff_jsd_score)
 
 
+def test_monomer_msa_cache_hashes_middle_sequences_and_is_order_independent() -> None:
+    q = "ACDEFGHIKLMNPQRSTVWY"
+    # 13-row alignments identical in rows 0..7 and 9..12, differing ONLY in row 8 (9th sequence)
+    msa_a = [("query", q)] + [(f"h{k}", q) for k in range(12)]
+    mut = "W" * 10 + q[10:]  # 50% identity to query -> survives min_qid=30 and adds a distinct cluster
+    msa_b = list(msa_a)
+    msa_b[8] = ("h7_mut", mut)
+
+    _MONOMER_TRACK_CACHE.clear()
+    cold_b = float(np.median(_compute_monomer_profile(msa_b, None)["m2_neff_pos"]))
+    _MONOMER_TRACK_CACHE.clear()
+    _ = _compute_monomer_profile(msa_a, None)
+    warm_b = float(np.median(_compute_monomer_profile(msa_b, None)["m2_neff_pos"]))
+    assert warm_b == pytest.approx(cold_b)
+    assert warm_b > 1.0
+
+
 def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: Path) -> None:
-    # 1. Exact parity on multi-domain protein where domains extend >50 A away from interface
-    seq_long = "ARNDCEQGHILKMFPSTWYV" * 6  # 120 residues per chain along x-axis
+    seq_long = "ARNDCEQGHILKMFPSTWYV" * 6
     struct = _build_protein_dimer(seq_long, seq_long, separation=5.0)
-    # Bend residues >25 of chain B far away in y so only residues 1..25 form the interface
     for r_i, res in enumerate(struct[0]["B"], 1):
         if r_i > 25:
             shift = np.array([0.0, 45.0 + 0.5 * r_i, 0.0])
@@ -243,7 +224,6 @@ def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: P
     )
     assert hydrogen_bonds(cropA, cropB) == hydrogen_bonds(chA, chB)
 
-    # 2. >18,000-atom giant complex safeguard (<13,500 cropped atoms for Fortran CCP4 MAXATOM=15000)
     giant = Structure.Structure("giant")
     gmodel = Model.Model(0)
     giant.add(gmodel)
@@ -251,10 +231,9 @@ def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: P
     for c_idx, cid in enumerate(("A", "B")):
         ch = Chain.Chain(cid)
         gmodel.add(ch)
-        for r_i in range(1, 1601):  # 1,600 x 6 = 9,600 heavy atoms/chain -> 19,200 total heavy atoms!
+        for r_i in range(1, 1601):
             res = Residue.Residue((" ", r_i, " "), "ARG", " ")
             ch.add(res)
-            # Only residues 1..40 sit at y=0 vs y=5 A; residues 41..1600 sit >35 A away
             y = (0.0 if c_idx == 0 else 5.2) if r_i <= 40 else (0.0 if c_idx == 0 else 55.0 + 0.05 * r_i)
             for k, aname in enumerate(("N", "CA", "C", "O", "CB", "CG")):
                 res.add(
@@ -266,17 +245,13 @@ def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: P
                 )
                 serial += 1
 
-    total_input_atoms = sum(1 for c in gmodel for r in c for _ in r)
-    assert total_input_atoms > 19000
-
     cropped_pdb = tmp_path / "giant_cropped.pdb"
-    n_a, n_b, n_atoms, used_r = write_interface_cropped_pdb(
+    n_a, n_b, n_atoms, _ = write_interface_cropped_pdb(
         list(gmodel["A"]), list(gmodel["B"]), cropped_pdb, cutoff=20.0, max_atoms=13500
     )
     assert n_a > 0 and n_b > 0
     assert 0 < n_atoms <= 13500
 
-    # Mock CCP4 `sc` binary that crashes if given >=15,000 atoms (mirroring Fortran MAXATOM=15000)
     mock_sc = tmp_path / "mock_ccp4_sc"
     mock_sc.write_text(
         f"#!{sys.executable}\n"
@@ -289,9 +264,26 @@ def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: P
         "print(' Shape complementarity statistic Sc =   0.642')\n"
     )
     mock_sc.chmod(mock_sc.stat().st_mode | stat.S_IEXEC)
+    assert ccp4_shape_complementarity(list(gmodel["A"]), list(gmodel["B"]), sc_bin=mock_sc) == pytest.approx(0.642)
 
-    sc_val = ccp4_shape_complementarity(list(gmodel["A"]), list(gmodel["B"]), sc_bin=mock_sc)
-    assert sc_val == pytest.approx(0.642)
+
+def test_ccp4_sc_enforces_atom_limit_without_invoking_binary(tmp_path: Path) -> None:
+    struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF", separation=4.8)
+    sentinel = tmp_path / "was_called"
+    mock_sc = tmp_path / "never_call_sc"
+    mock_sc.write_text(
+        f"#!{sys.executable}\n"
+        f"open({str(sentinel)!r}, 'w').write('called')\n"
+        "print(' Shape complementarity statistic Sc =   0.500')\n"
+    )
+    mock_sc.chmod(mock_sc.stat().st_mode | stat.S_IEXEC)
+
+    # Set max_atoms smaller than even the smallest 10.5 A shell so the post-crop guard triggers
+    val = ccp4_shape_complementarity(
+        list(struct[0]["A"]), list(struct[0]["B"]), sc_bin=mock_sc, max_atoms=10
+    )
+    assert math.isnan(val)
+    assert not sentinel.exists()
 
 
 def test_foldseek_multimer_remote_cotm_parser_and_runner_hook(tmp_path: Path) -> None:
@@ -302,9 +294,6 @@ def test_foldseek_multimer_remote_cotm_parser_and_runner_hook(tmp_path: Path) ->
     assert resolve_foldseek_db_prefix(db_dir / "pdb") == (db_dir / "pdb").resolve()
 
     hits = tmp_path / "hits.tsv"
-    # 24-column format matching easy-multimersearch
-    # q000000: remote hit (fident 0.18, 0.21 <= 0.25) with strong 2nd-chain co_tm
-    # q000001: sequence homolog only (fident 0.82 > 0.25) -> filtered out -> 0.0
     row_a_rem = ["q000000_A", "1abc_A", "0.18", "120", "1e-12", "180", "0.75", "0.72", "0.74", "0.70", "0.71", "1", "0.8", "0.9", "0.9", "140", "145", "0.98", "1.8", "22", "1", "120", "1", "120"]
     row_b_rem = ["q000000_B", "1abc_B", "0.21", "110", "1e-10", "150", "0.70", "0.68", "0.70", "0.70", "0.71", "1", "0.8", "0.9", "0.9", "130", "135", "0.96", "2.0", "23", "1", "110", "1", "110"]
     row_a_hom = ["q000001_A", "9xyz_A", "0.82", "140", "1e-40", "400", "0.95", "0.94", "0.95", "0.92", "0.93", "2", "0.9", "0.98", "0.98", "145", "145", "1.0", "0.8", "115", "1", "140", "1", "140"]
@@ -335,7 +324,7 @@ def test_foldseek_multimer_remote_cotm_parser_and_runner_hook(tmp_path: Path) ->
         pickle.dump(
             {
                 "predicted_aligned_error": pae,
-                "distogram": {"logits": logits, "bin_edges": AF_STANDARD_64_BIN_EDGES},
+                "distogram": {"logits": logits, "bin_edges": _AF_64_BIN_EDGES},
                 "iptm": 0.83,
                 "ptm": 0.73,
             },
@@ -367,17 +356,43 @@ def test_foldseek_multimer_remote_cotm_parser_and_runner_hook(tmp_path: Path) ->
     assert len(rows) == 1
     r = rows[0]
     assert float(r["interface_actifptm_pgated"]) > 0.5
-    assert float(r["interface_bayesian_prior_cp"]) > 0.5
-    assert float(r["interface_naive_bayes_top10_cp"]) > 0.5
+    assert "interface_bayesian_prior_cp" not in r
+    assert "interface_naive_bayes_top10_cp" not in r
+    assert "interface_meta_score_v4_gbdt" not in r
     assert float(r["interface_foldseek_remote_cotm"]) > 0.5
     assert 0.0 < float(r["interface_meta_score_v4"]) <= 1.0
     assert 0.0 < float(r["interface_meta_posterior_v4"]) < 1.0
-    assert 0.0 < float(r["interface_meta_score_v4_gbdt"]) < 1.0
 
 
-def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
+def test_external_scorers_distinguish_missing_or_corrupt_outputs_from_zero(tmp_path: Path) -> None:
+    # 1. Foldseek missing file -> FileNotFoundError; corrupt non-empty -> ValueError; empty -> 0.0
+    with pytest.raises(FileNotFoundError):
+        parse_foldseek_multimer_hits_for_remote_cotm(tmp_path / "does_not_exist.tsv", ["q0"])
+    empty_tsv = tmp_path / "empty.tsv"
+    empty_tsv.write_text("")
+    assert parse_foldseek_multimer_hits_for_remote_cotm(empty_tsv, ["q0"]) == {"q0": 0.0}
+    corrupt_tsv = tmp_path / "corrupt.tsv"
+    corrupt_tsv.write_text("not\ta\tvalid\tfoldseek\trow\n")
+    with pytest.raises(ValueError, match="Malformed Foldseek"):
+        parse_foldseek_multimer_hits_for_remote_cotm(corrupt_tsv, ["q0"])
+
+    # 2. VoroIF missing or malformed node table -> NaN; valid header with 0 rows -> 0.0
+    assert math.isnan(score_single_voroif_v2_graph(tmp_path / "missing_nodes", tmp_path / "missing_links", {}, {}, []))
+    bad_nodes = tmp_path / "bad_nodes"
+    bad_nodes.write_text("foo bar\n1 2\n")
+    assert math.isnan(score_single_voroif_v2_graph(bad_nodes, tmp_path / "missing_links", {}, {}, []))
+    from alphajudge.external_scores import V2_RAW_COLS_TO_COEFF
+    hdr_only = tmp_path / "hdr_only_nodes"
+    hdr_only.write_text(" ".join(["area", *V2_RAW_COLS_TO_COEFF]) + "\n")
+    assert score_single_voroif_v2_graph(hdr_only, tmp_path / "missing_links", {}, {}, []) == 0.0
+
+
+def test_meta_score_v4_fisher_regimes_monotonicity_and_strict_posterior() -> None:
     assert meta_score_v4._PARAMS["goap_included"] is False
     assert "goap_r6_cnorm" not in meta_score_v4.FEATURE_DIRECTIONS
+    assert "interface_naive_bayes_top10_cp" not in meta_score_v4.FEATURE_DIRECTIONS
+    assert "interface_bayesian_prior_cp" not in meta_score_v4.FEATURE_DIRECTIONS
+    assert "gbdt" not in meta_score_v4._PARAMS["frozen_models"]["af3"]
 
     sample = {
         "backend": "af3",
@@ -396,22 +411,17 @@ def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
         "interface_solv_en": -16.0,
         "interface_contact_prob_top10_mean": 0.84,
         "interface_actifptm_pgated": 0.74,
-        "interface_bayesian_prior_cp": 0.86,
-        "interface_naive_bayes_top10_cp": 0.85,
         "interface_henikoff_jsd_score": 0.32,
         "interface_neff_min": 85.0,
     }
 
     assert meta_score_v4.select_regime(sample) == "with_cp"
     s_f = meta_score_v4.interface_meta_score(sample)
-    s_g = meta_score_v4.interface_meta_score_gbdt(sample)
     p01 = meta_score_v4.interface_meta_posterior(sample, prior=0.01)
     p50 = meta_score_v4.interface_meta_posterior(sample, prior=0.50)
     assert 0.0 < s_f <= 1.0
-    assert 0.0 < s_g < 1.0
     assert 0.0 < p01 < p50 < 1.0
 
-    # Monotonicity across every active feature for BOTH Fisher LR and static-JSON Monotonic GBDT
     for feat in (
         "interface_contact_prob_top10_mean",
         "interface_ipSAE",
@@ -419,7 +429,6 @@ def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
         "interface_sc",
         "interface_solv_en",
         "interface_actifptm_pgated",
-        "interface_naive_bayes_top10_cp",
         "interface_henikoff_jsd_score",
     ):
         direction = meta_score_v4.FEATURE_DIRECTIONS[feat]
@@ -430,16 +439,37 @@ def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
         r_lo[feat] = v0 - delta * direction
         r_hi[feat] = v0 + delta * direction
         assert meta_score_v4.interface_meta_score(r_lo) <= meta_score_v4.interface_meta_score(r_hi) + 1e-12
-        assert meta_score_v4.interface_meta_score_gbdt(r_lo) <= meta_score_v4.interface_meta_score_gbdt(r_hi) + 1e-12
 
-    # without_cp regime (Boltz-2 / ColabFold)
+    # Strict calibration contract: arbitrary unmatched >=3-feature subset must return NaN posterior
+    uncalibrated_partial = {
+        "backend": "af2",
+        "contact_thresh": 8.0,
+        "pae_filter": 100.0,
+        "ipsae_pae_cutoff": 10.0,
+        "interface_LIS": 0.5,
+        "interface_ipSAE": 0.6,
+        "interface_contact_prob_top10_mean": 0.8,
+        "interface_sc": 0.65,
+    }
+    assert math.isfinite(meta_score_v4.interface_meta_score(uncalibrated_partial))
+    assert math.isnan(meta_score_v4.interface_meta_posterior(uncalibrated_partial))
+
+    # without_cp regime (Boltz-2 / ColabFold), including PAE-absent Boltz-2 calibrated signature
     nocp = {k: v for k, v in sample.items() if k not in meta_score_v4.DISTOGRAM_COLS}
     nocp["backend"] = "boltz2"
     assert meta_score_v4.select_regime(nocp) == "without_cp"
     assert 0.0 < meta_score_v4.interface_meta_score(nocp) <= 1.0
-    assert 0.0 < meta_score_v4.interface_meta_score_gbdt(nocp) < 1.0
+    assert 0.0 < meta_score_v4.interface_meta_posterior(nocp) < 1.0
 
-    # coord_only regime
+    nocp_nopae = {
+        k: v for k, v in nocp.items()
+        if k not in {"interface_LIS", "interface_ipSAE", "interface_pDockQ2", "average_interface_pae"}
+    }
+    assert meta_score_v4.select_regime(nocp_nopae) == "without_cp"
+    assert 0.0 < meta_score_v4.interface_meta_score(nocp_nopae) <= 1.0
+    assert 0.0 < meta_score_v4.interface_meta_posterior(nocp_nopae) < 1.0
+
+    # coord_only regime (Python row-scoring API)
     coord = {
         "backend": "af3",
         "contact_thresh": 8.0,
@@ -449,11 +479,10 @@ def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
         "interface_hb": 10.0,
         "interface_solv_en": -18.0,
         "interface_henikoff_jsd_score": 0.35,
-        "interface_neff_min": 90.0,
     }
     assert meta_score_v4.select_regime(coord) == "coord_only"
     assert 0.0 < meta_score_v4.interface_meta_score(coord) <= 1.0
-    assert 0.0 < meta_score_v4.interface_meta_score_gbdt(coord) < 1.0
+    assert 0.0 < meta_score_v4.interface_meta_posterior(coord) < 1.0
 
 
 def test_new_cli_flags_forward_cleanly(monkeypatch) -> None:
@@ -471,6 +500,7 @@ def test_new_cli_flags_forward_cleanly(monkeypatch) -> None:
             "--with-voroif",
             "--msa-dir",
             "/tmp/msas",
+            "--no-auto-features",
             "--rate4site-mode",
             "off",
             "--sc-backend",
@@ -482,58 +512,9 @@ def test_new_cli_flags_forward_cleanly(monkeypatch) -> None:
     assert calls[0]["foldseek_pdb_db"] == "/tmp/fake_pdb_db"
     assert calls[0]["voroif_mode"] == "on"
     assert calls[0]["msa_dirs"] == ["/tmp/msas"]
+    assert calls[0]["auto_features"] is False
     assert calls[0]["rate4site_mode"] == "off"
     assert calls[0]["sc_backend"] == "ccp4"
-
-
-def test_af3_seed_distogram_directory_discovery(tmp_path: Path) -> None:
-    from Bio.PDB.mmcifio import MMCIFIO
-    from alphajudge.parsers.af3 import AF3Parser
-
-    run_dir = tmp_path / "af3_seed_disto"
-    sample_dir = run_dir / "seed-42_sample-3"
-    disto_dir = run_dir / "seed-42_distogram"
-    sample_dir.mkdir(parents=True)
-    disto_dir.mkdir(parents=True)
-
-    struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF", separation=4.8)
-    io = MMCIFIO()
-    io.set_structure(struct)
-    io.save(str(sample_dir / "model.cif"))
-
-    (run_dir / "ranking_scores.csv").write_text("seed,sample,ranking_score\n42,3,0.91\n")
-    (sample_dir / "summary_confidences.json").write_text(
-        json.dumps({"iptm": 0.88, "ptm": 0.84, "ranking_score": 0.91, "fraction_disordered": 0.0, "has_clash": 0.0})
-    )
-    n_tok = 16
-    tc = ["A"] * 8 + ["B"] * 8
-    tr = list(range(1, 9)) + list(range(1, 9))
-    pae = np.full((n_tok, n_tok), 0.8, dtype=float).tolist()
-    cp = np.full((n_tok, n_tok), 0.1, dtype=float)
-    cp[:8, 8:] = 0.7
-    cp[8:, :8] = 0.7
-    (sample_dir / "confidences.json").write_text(
-        json.dumps({
-            "token_chain_ids": tc,
-            "token_res_ids": tr,
-            "pae": pae,
-            "contact_probs": cp.tolist(),
-            "atom_plddts": [88.0] * 120,
-        })
-    )
-
-    logits = np.full((n_tok, n_tok, 64), -3.0, dtype=np.float16)
-    logits[:8, 8:, :6] = 1.5
-    logits[8:, :8, :6] = 1.5
-    np.savez(disto_dir / "pair_seed-42_distogram.npz", distogram=logits)
-
-    run = AF3Parser().parse_run(run_dir)
-    assert run.order == ["seed-42_sample-3"]
-    _parsed_struct, conf = run.load_model("seed-42_sample-3")
-    assert conf.distogram_tight_matrix is not None
-    assert conf.distogram_med_matrix is not None
-    assert conf.distogram_ext10_matrix is not None
-    assert conf.source_backend == "af3"
 
 
 class _FakeAlphaPulldownMonomericObject:
@@ -542,14 +523,24 @@ class _FakeAlphaPulldownMonomericObject:
         self.feature_dict = {"sequence": np.array([seq.encode("ascii")]), "msa": msa}
 
 
-def test_alphapulldown_monomeric_object_pkl_xz_and_token_lookup(tmp_path: Path) -> None:
-    import lzma
-    from alphajudge.biophysics.conservation import discover_run_chain_msas
+def test_safe_pickle_unpickler_blocks_exploits_and_loads_alphapulldown(tmp_path: Path) -> None:
+    # Malicious pickle payloads invoking builtins.eval / os.system must be rejected
+    class _ExploitEval:
+        def __reduce__(self):
+            return (eval, ("1+1",))
+
+    class _ExploitSystem:
+        def __reduce__(self):
+            return (os.system, ("echo hacked",))
+
+    for payload in (_ExploitEval(), _ExploitSystem()):
+        raw = pickle.dumps(payload)
+        with pytest.raises(pickle.UnpicklingError, match="Disallowed pickle global"):
+            safe_pickle_load(io.BytesIO(raw))
 
     seq_a = "MPVEEPLATLSSIPDSSADQAPPL"
     seq_b = "GDEVKAAQKLLEFVKSHFSRQLED"
     struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
-
     hh_order = {c: i for i, c in enumerate("ACDEFGHIKLMNPQRSTVWYX-")}
 
     def _encode_msa(seq: str) -> np.ndarray:
@@ -567,48 +558,99 @@ def test_alphapulldown_monomeric_object_pkl_xz_and_token_lookup(tmp_path: Path) 
     feat_dir.mkdir(parents=True)
     run_dir.mkdir(parents=True)
 
-    # Populate >80 decoy alphabetically-earlier feature files to prove O(1) token lookup works
     for idx in range(80):
         (feat_dir / f"A00{idx:03d}.pkl.xz").write_bytes(b"not_a_valid_pickle")
-
     with lzma.open(feat_dir / "P32367.pkl.xz", "wb") as fh:
         pickle.dump(_FakeAlphaPulldownMonomericObject(seq_a, _encode_msa(seq_a)), fh)
     with lzma.open(feat_dir / "Q12308.pkl.xz", "wb") as fh:
         pickle.dump(_FakeAlphaPulldownMonomericObject(seq_b, _encode_msa(seq_b)), fh)
 
-    # Should auto-discover sibling ../../features/{P32367,Q12308}.pkl.xz even without explicit msa_dirs!
     found = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]])
     assert set(found.keys()) == {"A", "B"}
     assert found["A"][0][0][1] == seq_a
     assert found["B"][0][0][1] == seq_b
 
+    # --no-auto-features disables sibling features/ discovery
+    found_off = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]], auto_features=False)
+    assert found_off == {}
 
-def test_af3_rounded_zero_contact_probs_with_nonzero_distogram_shells_no_overflow() -> None:
-    import warnings
-    struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF")
-    logits = np.full((16, 16, 64), -4.5, dtype=np.float32)
-    logits[:2, 8:10, :5] = 0.5  # strong focal contact
-    logits[8:10, :2, :5] = 0.5
-    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits)
-    # Simulate AF3 confidences.json 2-decimal rounding where 0.004 becomes 0.00
-    p_cp8_rounded = np.round(p_cp8, 2)
-    idx1, idx2 = np.arange(8), np.arange(8, 16)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        b_score, nb_score = summarize_typed_distogram_block(
-            p_cp8_rounded, idx1, idx2, list(struct[0]["A"]), list(struct[0]["B"]),
-            p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
-        )
-    assert not any("overflow" in str(w.message).lower() or "invalid" in str(w.message).lower() for w in caught)
-    assert 0.05 < b_score < 0.95
-    assert 0.05 < nb_score < 0.95
+
+def test_msa_discovery_direct_json_file_and_deeper_external_override(tmp_path: Path) -> None:
+    seq_a = "MPVEEPLATLSSIPDSSADQAPPL"
+    seq_b = "GDEVKAAQKLLEFVKSHFSRQLED"
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
+
+    run_dir = tmp_path / "af3_empty_local"
+    run_dir.mkdir()
+    # Local AF3 data JSON has empty unpairedMsa -> must NOT register N=1 or block --msa-dir
+    (run_dir / "job_data.json").write_text(json.dumps({
+        "sequences": [
+            {"protein": {"id": "A", "sequence": seq_a, "unpairedMsa": "", "pairedMsa": ""}},
+            {"protein": {"id": "B", "sequence": seq_b, "unpairedMsa": "", "pairedMsa": ""}},
+        ]
+    }))
+    assert discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]]) == {}
+
+    ext_dir = tmp_path / "ext_json"
+    ext_dir.mkdir()
+    ext_json = ext_dir / "external_data.json"
+    ext_json.write_text(json.dumps({
+        "sequences": [
+            {"protein": {"id": "A", "sequence": seq_a, "unpairedMsa": f">q\n{seq_a}\n>h1\n{seq_a[:-1]}A\n>h2\n{seq_a[:-1]}G\n"}},
+            {"protein": {"id": "B", "sequence": seq_b, "unpairedMsa": f">q\n{seq_b}\n>h1\n{seq_b[:-1]}A\n"}},
+        ]
+    }))
+    # Direct JSON file path and parent directory must return identical MSAs
+    via_file = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]], msa_dirs=[ext_json])
+    via_dir = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]], msa_dirs=[ext_dir])
+    assert set(via_file) == {"A", "B"}
+    assert len(via_file["A"][0]) == 3
+    assert len(via_file["B"][0]) == 2
+    assert len(via_dir["A"][0]) == len(via_file["A"][0])
+
+
+def test_prebatch_toctou_invalidates_stale_precomputed_scores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_dir = tmp_path / "af2_toctou"
+    run_dir.mkdir()
+    model_name = "model_1_multimer_v3_pred_0"
+    struct = _build_protein_dimer("ARNDCEQGHILK", "DFPWTYVALKRE", separation=5.0)
+    writer = PDBIO()
+    writer.set_structure(struct)
+    writer.save(str(run_dir / f"relaxed_{model_name}.pdb"))
+    (run_dir / "ranking_debug.json").write_text(json.dumps({"order": [model_name]}))
+    pae = np.full((24, 24), 1.0, dtype=np.float32)
+    with gzip.open(run_dir / f"result_{model_name}.pkl.gz", "wb") as fh:
+        pickle.dump({"predicted_aligned_error": pae, "iptm": 0.7, "ptm": 0.7}, fh)
+
+    db_dir = tmp_path / "pdb_db"
+    db_dir.mkdir()
+    (db_dir / "pdb.dbtype").write_bytes(b"\x00")
+    ikey = f"{run_dir.resolve()}::{model_name}::A_B"
+
+    rescore_calls: list[int] = []
+    monkeypatch.setattr(
+        runner,
+        "score_foldseek_multimer_interfaces",
+        lambda items, *a, **kw: (rescore_calls.append(len(items)) or {k: 0.77 for k, _, _ in items}),
+    )
+
+    out_csv = runner.process(
+        str(run_dir), 8.0, 100.0, "best",
+        skip_pae_png=True,
+        skip_biophysical_scores=True,
+        foldseek_pdb_db=db_dir,
+        precomputed_foldseek={ikey: 0.11},
+        precomputed_request={"stale": True},
+    )
+    rows = list(csv.DictReader(out_csv.open()))
+    assert rescore_calls == [1]
+    assert float(rows[0]["interface_foldseek_remote_cotm"]) == pytest.approx(0.77)
+
+
 @pytest.mark.parametrize("cache_validation", ["stat", "content"])
 def test_cache_fingerprints_external_msa_dir_and_sibling_features(
     tmp_path: Path, cache_validation: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import os
-    from alphajudge import cache
-
     campaign = tmp_path / "ap_campaign"
     feat_dir = campaign / "features"
     run_dir = campaign / "predictions" / "P32367+Q12308"
@@ -617,7 +659,6 @@ def test_cache_fingerprints_external_msa_dir_and_sibling_features(
     run_dir.mkdir(parents=True)
     ext_msa_dir.mkdir(parents=True)
 
-    # Minimal run file + unrelated sibling feature decoys + matching sibling feature + external A3M
     (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
     for idx in range(5):
         (feat_dir / f"A00{idx:03d}.pkl.xz").write_bytes(b"decoy")
@@ -629,7 +670,6 @@ def test_cache_fingerprints_external_msa_dir_and_sibling_features(
     csv_path = run_dir / "interfaces.csv"
     settings_with_ext = cache.ScoringSettings(msa_dirs=(str(ext_msa_dir.resolve()),))
 
-    # In stat mode, external MSA payloads must not be hashed by file_digest
     if cache_validation == "stat":
         orig_digest = cache.file_digest
         def guarded_digest(p: Path) -> str:
@@ -644,18 +684,15 @@ def test_cache_fingerprints_external_msa_dir_and_sibling_features(
     assert str(sibling_feat.resolve()) in req_before["external_inputs"]
     assert str((feat_dir / "A00000.pkl.xz").resolve()) not in req_before["external_inputs"]
 
-    # 1. Modify external --msa-dir file in place (same byte size; preserved mtime in content mode)
     st_a3m = ext_a3m.stat()
     ext_a3m.write_text(">q\nAAAA\n>h1\nAAAC\n")
     new_mtime = st_a3m.st_mtime_ns if cache_validation == "content" else st_a3m.st_mtime_ns + 2_000_000_000
     os.utime(ext_a3m, ns=(st_a3m.st_atime_ns, new_mtime))
     assert ext_a3m.stat().st_size == st_a3m.st_size
-    req_after_a3m = cache.request_identity(
+    assert cache.request_identity(
         run_dir, csv_path, settings=settings_with_ext, cache_validation=cache_validation
-    )
-    assert req_after_a3m != req_before
+    ) != req_before
 
-    # 2. Auto-discovered sibling features/ (even without --msa-dir) must invalidate on edit
     settings_auto = cache.ScoringSettings()
     req_auto_before = cache.request_identity(
         run_dir, csv_path, settings=settings_auto, cache_validation=cache_validation
@@ -667,23 +704,23 @@ def test_cache_fingerprints_external_msa_dir_and_sibling_features(
     new_mtime_f = st_feat.st_mtime_ns if cache_validation == "content" else st_feat.st_mtime_ns + 2_000_000_000
     os.utime(sibling_feat, ns=(st_feat.st_atime_ns, new_mtime_f))
     assert sibling_feat.stat().st_size == st_feat.st_size
-    req_auto_after = cache.request_identity(
+    assert cache.request_identity(
         run_dir, csv_path, settings=settings_auto, cache_validation=cache_validation
+    ) != req_auto_before
+
+    # auto_features=False excludes sibling features/ from cache fingerprint
+    req_no_auto = cache.request_identity(
+        run_dir, csv_path, settings=cache.ScoringSettings(auto_features=False), cache_validation=cache_validation
     )
-    assert req_auto_after != req_auto_before
+    assert str(sibling_feat.resolve()) not in req_no_auto["external_inputs"]
 
 
 def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path) -> None:
-    from alphajudge import cache
-    from alphajudge.parsers import AF2Parser, ParseOptions
-    from alphajudge.runner import _build_scoring_settings
-
     run_dir = tmp_path / "run_ext_cache"
     run_dir.mkdir()
     (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
     csv_path = run_dir / "interfaces.csv"
 
-    # Dummy executables, Foldseek DB stub, and VoroIF bundle stubs
     sc_v1 = tmp_path / "sc_v1"
     sc_v2 = tmp_path / "sc_v2"
     fs_v1 = tmp_path / "foldseek_v1"
@@ -701,6 +738,7 @@ def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path
     for vd in (voro_v1, voro_v2):
         (vd / "statistical_data").mkdir(parents=True)
         (vd / "trained_gnn_models" / "set1").mkdir(parents=True)
+        (vd / "trained_gnn_models" / "set2").mkdir(parents=True)
         (vd / "voronota-js-fast-iface-data-graph-v2").write_text("#!/bin/sh\n")
         (vd / "statistical_data" / "voromqalike_area_kbps_raw").write_text("name mean sd\n")
 
@@ -716,11 +754,9 @@ def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path
         rate4site_mode="off",
     )
 
-    # 1. --ccp4-sc-bin affects cache identity when sc_backend="ccp4", not under default scasa
     s_scasa_1 = _build_scoring_settings(parser, opts, sc_backend="scasa", ccp4_sc_bin=sc_v1, **common)
     s_scasa_2 = _build_scoring_settings(parser, opts, sc_backend="scasa", ccp4_sc_bin=sc_v2, **common)
-    assert s_scasa_1 == s_scasa_2
-    assert s_scasa_1.ccp4_sc_bin == ""
+    assert s_scasa_1 == s_scasa_2 and s_scasa_1.ccp4_sc_bin == ""
 
     s_ccp4_1 = _build_scoring_settings(parser, opts, sc_backend="ccp4", ccp4_sc_bin=sc_v1, **common)
     s_ccp4_2 = _build_scoring_settings(parser, opts, sc_backend="ccp4", ccp4_sc_bin=sc_v2, **common)
@@ -730,20 +766,14 @@ def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path
         run_dir, csv_path, settings=s_ccp4_2
     )
 
-    # 2. --foldseek-bin affects cache identity when --foldseek-pdb-db is enabled
-    s_fs_1 = _build_scoring_settings(
-        parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v1, **common
-    )
-    s_fs_2 = _build_scoring_settings(
-        parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v2, **common
-    )
+    s_fs_1 = _build_scoring_settings(parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v1, **common)
+    s_fs_2 = _build_scoring_settings(parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v2, **common)
     assert s_fs_1.foldseek_bin == str(fs_v1.resolve())
     assert s_fs_2.foldseek_bin == str(fs_v2.resolve())
     assert cache.request_identity(run_dir, csv_path, settings=s_fs_1) != cache.request_identity(
         run_dir, csv_path, settings=s_fs_2
     )
 
-    # 3. --voroif-dir affects cache identity when voroif_mode="on"
     s_vo_1 = _build_scoring_settings(parser, opts, voroif_mode="on", voroif_dir=voro_v1, **common)
     s_vo_2 = _build_scoring_settings(parser, opts, voroif_mode="on", voroif_dir=voro_v2, **common)
     assert s_vo_1.voroif_dir == str(voro_v1.resolve())

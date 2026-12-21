@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from collections.abc import Iterable, Sequence
 import os
 from pathlib import Path
@@ -13,6 +15,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .connolly import BURIED_FLAG, PROBE_RADIUS, get_radius, mds as _connolly_mds
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SC_CROP_CUTOFF = 20.0
 DEFAULT_CCP4_MAX_ATOMS = 13500
@@ -92,11 +96,13 @@ def write_interface_cropped_pdb(
 ) -> tuple[int, int, int, float]:
     """
     Write a standardized 2-chain (``A``, ``B``) heavy-atom PDB cropped around the
-    interface so total heavy atoms never exceed ``max_atoms`` (CCP4 Fortran ``sc``
-    hard-codes ``MAXATOM = 15000``).
+    interface to stay below ``max_atoms`` (CCP4 Fortran ``sc`` hard-codes
+    ``MAXATOM = 15000``).
 
-    Steps down across ``(cutoff, 16.0, 13.0, 10.5)`` A only when an enormous
-    interface exceeds ``max_atoms`` at 20 A. Returns ``(n_res_A, n_res_B, n_atoms, used_cutoff)``.
+    Steps down across ``(cutoff, 16.0, 13.0, 10.5)`` A when an interface exceeds
+    ``max_atoms``. If even the smallest shell exceeds ``max_atoms``, writes that
+    shell and returns the actual ``n_atoms`` so callers can enforce the limit
+    before invoking CCP4 ``sc``. Returns ``(n_res_A, n_res_B, n_atoms, used_cutoff)``.
     """
     res1 = list(residues1)
     res2 = list(residues2)
@@ -183,6 +189,14 @@ def ccp4_shape_complementarity(
         )
         if n_a == 0 or n_b == 0 or n_atoms == 0:
             return 0.0
+        if n_atoms > max_atoms:
+            logger.warning(
+                "CCP4 sc skipped: smallest cropped interface shell has %d heavy atoms "
+                "(exceeds max_atoms=%d); returning NaN.",
+                n_atoms,
+                max_atoms,
+            )
+            return float("nan")
         ccp4_scr = td / "ccp4_scr"
         ccp4_scr.mkdir(exist_ok=True)
         env = os.environ.copy()

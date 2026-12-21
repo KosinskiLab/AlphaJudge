@@ -25,7 +25,6 @@ from .confident_contacts import (
 from .contact_probs import (
     compute_actifptm_pgated,
     summarize_contact_prob_block,
-    summarize_typed_distogram_block,
 )
 from .geometry import (
     CHARGED_RES,
@@ -125,6 +124,8 @@ class Interface:
                 yield i, j
 
     def _mean_ptm_dir(self, reverse: bool) -> float:
+        if self._pae is None:
+            return float("nan")
         vals = []
         for i, j in self._pair_indices():
             pae = float(self._pae[j, i] if reverse else self._pae[i, j])
@@ -134,8 +135,10 @@ class Interface:
     def pDockQ2(self) -> tuple[float, float]:
         """
         Return (score_max, mean_ptm_for_direction_that_won).
-        Returns (0.0, 0.0) when interface is not found.
+        Returns (NaN, NaN) when PAE is unavailable, or (0.0, 0.0) when interface is not found.
         """
+        if self._pae is None:
+            return float("nan"), float("nan")
         if self._no_contacts():
             return 0.0, 0.0
         # Ties go to the chain1 -> chain2 direction.
@@ -152,6 +155,8 @@ class Interface:
         the two chain directions. The complex's ``ipsae_pae_cutoff``, when set,
         takes precedence over ``pae_cutoff``.
         """
+        if self._pae is None:
+            return float("nan")
         if self.c.ipsae_pae_cutoff is not None:
             pae_cutoff = self.c.ipsae_pae_cutoff
         cutoff = float(pae_cutoff)
@@ -173,7 +178,9 @@ class Interface:
         return max(calc(self._idx1, self._idx2), calc(self._idx2, self._idx1))
 
     def lis(self) -> float:
-        """Returns 0.0 when interface is not found or no valid PAE pairs."""
+        """Returns NaN when PAE is unavailable, or 0.0 when no valid PAE pairs."""
+        if self._pae is None:
+            return float("nan")
         def _lis_dir(idx_src: np.ndarray, idx_dst: np.ndarray) -> float:
             if idx_src.size == 0 or idx_dst.size == 0:
                 return 0.0
@@ -195,6 +202,8 @@ class Interface:
         chain directions are scored separately and averaged, mirroring lis().
         Returns 0.0 when no contacts or no valid PAE pairs.
         """
+        if self._pae is None:
+            return float("nan")
         ab: list[float] = []
         ba: list[float] = []
         for i, j in self._pair_indices():
@@ -214,8 +223,12 @@ class Interface:
         geometric mean forces the score to 0 unless the interface has both broad
         PAE confidence (LIS) and confident direct contacts (cLIS).
         """
+        if self._pae is None:
+            return float("nan")
         lis = self.lis()
         clis = self.clis()
+        if not math.isfinite(lis) or not math.isfinite(clis):
+            return float("nan")
         if lis <= 0.0 or clis <= 0.0:
             return 0.0
         return float(math.sqrt(lis * clis))
@@ -235,6 +248,8 @@ class Interface:
         are the published ones (Interactome3D contacts, PAE < 4 A, scored in
         the chain1 -> chain2 direction only).
         """
+        if self._pae is None:
+            return float("nan")
         resolved_geom = ContactGeometry(geometry)
         resolved_dir = PaeDirection(direction)
         if not self.chain1 or not self.chain2:
@@ -289,38 +304,8 @@ class Interface:
 
     @cached_property
     def actifptm_pgated(self) -> float:
-        """Distogram-gated expected-PAE Actual Interface pTM (Varga et al. 2025)."""
+        """AlphaJudge 2D PAE-matrix approximation to contact-gated ActifpTM (inspired by Varga et al. 2025)."""
         return compute_actifptm_pgated(self._pae, self._contact_prob, self._idx1, self._idx2)
-
-    @cached_property
-    def typed_distogram_scores(self) -> tuple[float, float]:
-        """Return ``(bayesian_prior_cp, naive_bayes_top10_cp)``."""
-        conf = self.c.conf
-        backend = conf.source_backend
-        if not backend and conf.contact_prob_source:
-            if conf.contact_prob_source.startswith("af2"):
-                backend = "af2"
-            elif conf.contact_prob_source.startswith("af3"):
-                backend = "af3"
-        return summarize_typed_distogram_block(
-            self._contact_prob,
-            self._idx1,
-            self._idx2,
-            self.chain1,
-            self.chain2,
-            p_tight_matrix=conf.distogram_tight_matrix,
-            p_med_matrix=conf.distogram_med_matrix,
-            p_ext10_matrix=conf.distogram_ext10_matrix,
-            backend=backend,
-        )
-
-    @property
-    def bayesian_prior_cp(self) -> float:
-        return self.typed_distogram_scores[0]
-
-    @property
-    def naive_bayes_top10_cp(self) -> float:
-        return self.typed_distogram_scores[1]
 
     @property
     def polar(self) -> float:
@@ -391,6 +376,8 @@ class Interface:
         return float(sum(vals) / len(vals)) if vals else float("nan")
 
     def _avg_pae_over_pairs(self) -> float:
+        if self._pae is None:
+            return float("nan")
         vals = []
         for i, j in self._pair_indices():
             vals.extend((float(self._pae[i, j]), float(self._pae[j, i])))

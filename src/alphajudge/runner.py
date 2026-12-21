@@ -51,9 +51,9 @@ _REQUIRED_CACHE_COLUMNS = frozenset({
     "contact_thresh", "pae_filter", "ipsae_pae_cutoff",
     "interface_meta_posterior", "metascore_prior", "metascore_calibration",
     "metascore_calibration_status", "metascore_features", "metascore_feature_count",
-    "interface_actifptm_pgated", "interface_bayesian_prior_cp", "interface_naive_bayes_top10_cp",
+    "interface_actifptm_pgated",
     "interface_henikoff_jsd_score", "interface_consurf_evo_score",
-    "interface_meta_score_v4", "interface_meta_posterior_v4", "interface_meta_score_v4_gbdt",
+    "interface_meta_score_v4", "interface_meta_posterior_v4",
 })
 
 
@@ -99,6 +99,7 @@ def _build_scoring_settings(
     sc_backend: str = "scasa",
     ccp4_sc_bin: str | Path = "sc",
     msa_dirs: Sequence[str | Path] | None = None,
+    auto_features: bool = True,
     rate4site_mode: str = "auto",
     rate4site_bin: str | Path | None = None,
     foldseek_pdb_db: str | Path | None = None,
@@ -158,11 +159,14 @@ def _build_scoring_settings(
         ccp4_sc_bin=ccp4_sc_str,
         foldseek_bin=fs_bin_str,
         voroif_dir=voroif_dir_str,
+        auto_features=auto_features,
     )
 
 
 def _write_pae_png(path: Path, confidence, chain_boundaries: list[float]) -> dict | None:
     """Rendering is optional output and must never invalidate scored rows."""
+    if confidence.pae_matrix is None:
+        return None
     try:
         result = render_pae_png(path, confidence.pae_matrix,
                                 chain_boundaries=chain_boundaries, figsize=(8, 8))
@@ -266,8 +270,6 @@ def _interface_row(
         "interface_contact_prob_top10_mean": iface.contact_prob_top10_mean,
         "interface_expected_contacts": iface.expected_contacts,
         "interface_actifptm_pgated": iface.actifptm_pgated,
-        "interface_bayesian_prior_cp": iface.bayesian_prior_cp,
-        "interface_naive_bayes_top10_cp": iface.naive_bayes_top10_cp,
         "interface_ccc": iface.ccc,
         "interface_score": iface.score_complex,
         "interface_pDockQ2": pd2,
@@ -306,12 +308,10 @@ def _interface_row(
     row["metascore_features"] = ";".join(components)
     row["metascore_feature_count"] = len(components)
 
-    # MIT-clean Metascore v4 (Fisher LR + static-JSON Monotonic GBDT)
+    # MIT-clean Fisher negative-tail Metascore v4
     v4_components = meta_score_v4.meta_score_components(row)
     row["interface_meta_score_v4"] = meta_score_v4.interface_meta_score(row)
     row["interface_meta_posterior_v4"] = meta_score_v4.interface_meta_posterior(row, prior=metascore_prior)
-    row["interface_meta_score_v4_gbdt"] = meta_score_v4.interface_meta_score_gbdt(row)
-    row["interface_meta_posterior_v4_gbdt"] = meta_score_v4.interface_meta_posterior_gbdt(row, prior=metascore_prior)
     row["metascore_v4_regime"] = meta_score_v4.select_regime(row)
     row["metascore_v4_calibration"] = meta_score_v4.CALIBRATION_ID
     row["metascore_v4_features"] = ";".join(v4_components)
@@ -356,7 +356,49 @@ def _score_run(
     pae_pngs = {}
     chain_msas: dict | None = None
 
-    # Stage surviving interfaces per model so optional Foldseek/VoroIF run once per batch
+    fs_scores: dict[str, float] = dict(precomputed_foldseek) if precomputed_foldseek else {}
+    vo_scores: dict[str, float] = dict(precomputed_voroif) if precomputed_voroif else {}
+    r4s_mode = "on" if settings.rate4site_bin else "off"
+    r4s_bin = settings.rate4site_bin or None
+
+    def _build_model_rows(m: str, confidence, global_score: float, surviving: list) -> list[dict]:
+        model_rows = []
+        for ikey, iface in surviving:
+            evo_res = None
+            if chain_msas:
+                cid1 = iface.chain1[0].get_parent().id if iface.chain1 else ""
+                cid2 = iface.chain2[0].get_parent().id if iface.chain2 else ""
+                if cid1 in chain_msas and cid2 in chain_msas:
+                    evo_res = score_interface_conservation(
+                        iface.chain1,
+                        iface.chain2,
+                        chain_msas.get(cid1),
+                        chain_msas.get(cid2),
+                        rate4site_bin=r4s_bin,
+                        rate4site_mode=r4s_mode,
+                    )
+            model_rows.append(
+                _interface_row(
+                    job,
+                    m,
+                    iface,
+                    confidence,
+                    global_score,
+                    skip_biophysical_scores,
+                    backend=run.source,
+                    structure_file=run.structure_files.get(m, ""),
+                    metascore_prior=settings.metascore_prior,
+                    sc_backend=settings.sc_backend,
+                    ccp4_sc_bin=ccp4_sc_bin,
+                    conservation=evo_res,
+                    foldseek_remote_cotm=fs_scores.get(ikey, float("nan")),
+                    voroif_top30_pcad=vo_scores.get(ikey, float("nan")),
+                )
+            )
+        return model_rows
+
+    # Stream models immediately whenever no on-the-fly Foldseek/VoroIF batching is required;
+    # only retain staged models when they still need a local external tool batch.
     staged_models: list[tuple[str, object, float, list]] = []
     ext_items_fs: list[tuple[str, list, list]] = []
     ext_items_vo: list[tuple[str, list, list]] = []
@@ -368,7 +410,12 @@ def _score_run(
             total_interfaces += len(comp.interfaces)
 
             if chain_msas is None:
-                chain_msas = discover_run_chain_msas(d, comp._chains, msa_dirs=settings.msa_dirs)
+                chain_msas = discover_run_chain_msas(
+                    d,
+                    comp._chains,
+                    msa_dirs=settings.msa_dirs,
+                    auto_features=settings.auto_features,
+                )
 
             global_score = (
                 comp.mpDockQ
@@ -377,6 +424,7 @@ def _score_run(
             )
 
             surviving = []
+            needs_local_ext = False
             for iface in comp.interfaces:
                 if iface.num_intf_residues == 0:
                     continue
@@ -385,23 +433,28 @@ def _score_run(
                     continue
                 ikey = f"{run_key_prefix}::{m}::{iface.label}"
                 surviving.append((ikey, iface))
-                if settings.foldseek_pdb_db and (precomputed_foldseek is None or ikey not in precomputed_foldseek):
+                if settings.foldseek_pdb_db and ikey not in fs_scores:
                     ext_items_fs.append((ikey, iface.chain1, iface.chain2))
-                if settings.voroif_enabled and (precomputed_voroif is None or ikey not in precomputed_voroif):
+                    needs_local_ext = True
+                if settings.voroif_enabled and ikey not in vo_scores:
                     ext_items_vo.append((ikey, iface.chain1, iface.chain2))
+                    needs_local_ext = True
 
             if not skip_pae_png:
                 fingerprint = _write_pae_png(d / f"pae_{m}.png", confidence, comp.chain_boundaries)
                 if fingerprint is not None:
                     pae_pngs[m] = fingerprint
 
-            staged_models.append((m, confidence, global_score, surviving))
+            if needs_local_ext:
+                staged_models.append((m, confidence, global_score, surviving))
+            else:
+                rows.extend(_build_model_rows(m, confidence, global_score, surviving))
+                models_processed += 1
+                logger.info("processed model: %s via %s", m, run.source)
         except Exception:
             complete = False
             logger.exception("error processing model %s in %s", m, d)
 
-    fs_scores: dict[str, float] = dict(precomputed_foldseek or {})
-    vo_scores: dict[str, float] = dict(precomputed_voroif or {})
     if ext_items_fs and settings.foldseek_pdb_db:
         fs_scores.update(
             score_foldseek_multimer_interfaces(
@@ -420,45 +473,9 @@ def _score_run(
             )
         )
 
-    r4s_mode = "on" if settings.rate4site_bin else "off"
-    r4s_bin = settings.rate4site_bin or None
-
     for m, confidence, global_score, surviving in staged_models:
         try:
-            model_rows = []
-            for ikey, iface in surviving:
-                evo_res = None
-                if chain_msas:
-                    cid1 = iface.chain1[0].get_parent().id if iface.chain1 else ""
-                    cid2 = iface.chain2[0].get_parent().id if iface.chain2 else ""
-                    if cid1 in chain_msas and cid2 in chain_msas:
-                        evo_res = score_interface_conservation(
-                            iface.chain1,
-                            iface.chain2,
-                            chain_msas.get(cid1),
-                            chain_msas.get(cid2),
-                            rate4site_bin=r4s_bin,
-                            rate4site_mode=r4s_mode,
-                        )
-                model_rows.append(
-                    _interface_row(
-                        job,
-                        m,
-                        iface,
-                        confidence,
-                        global_score,
-                        skip_biophysical_scores,
-                        backend=run.source,
-                        structure_file=run.structure_files.get(m, ""),
-                        metascore_prior=settings.metascore_prior,
-                        sc_backend=settings.sc_backend,
-                        ccp4_sc_bin=ccp4_sc_bin,
-                        conservation=evo_res,
-                        foldseek_remote_cotm=fs_scores.get(ikey, float("nan")),
-                        voroif_top30_pcad=vo_scores.get(ikey, float("nan")),
-                    )
-                )
-            rows.extend(model_rows)
+            rows.extend(_build_model_rows(m, confidence, global_score, surviving))
             models_processed += 1
             logger.info("processed model: %s via %s", m, run.source)
         except Exception:
@@ -535,6 +552,7 @@ def process(
     sc_backend: str = "scasa",
     ccp4_sc_bin: str | Path = "sc",
     msa_dirs: Sequence[str | Path] | None = None,
+    auto_features: bool = True,
     rate4site_mode: str = "auto",
     rate4site_bin: str | Path | None = None,
     foldseek_pdb_db: str | Path | None = None,
@@ -544,6 +562,7 @@ def process(
     external_threads: int = 1,
     precomputed_foldseek: dict[str, float] | None = None,
     precomputed_voroif: dict[str, float] | None = None,
+    precomputed_request: dict | None = None,
 ) -> Path:
     d = Path(directory)
     out = d / per_run_csv_name
@@ -562,6 +581,7 @@ def process(
         sc_backend=sc_backend,
         ccp4_sc_bin=ccp4_sc_bin,
         msa_dirs=msa_dirs,
+        auto_features=auto_features,
         rate4site_mode=rate4site_mode,
         rate4site_bin=rate4site_bin,
         foldseek_pdb_db=foldseek_pdb_db,
@@ -570,6 +590,10 @@ def process(
         voroif_dir=voroif_dir,
     )
     request = cache.request_identity(d, out, cache_validation=cache_validation, settings=settings)
+    if precomputed_request is not None and precomputed_request != request:
+        logger.info("inputs changed since external prebatch for %s; rescoring external features", d)
+        precomputed_foldseek = None
+        precomputed_voroif = None
     run = parser.parse_run(d, options=options)
     result = _score_run(
         d,
@@ -646,6 +670,7 @@ def _process_one_run(
     sc_backend: str = "scasa",
     ccp4_sc_bin: str | Path = "sc",
     msa_dirs: Sequence[str | Path] | None = None,
+    auto_features: bool = True,
     rate4site_mode: str = "auto",
     rate4site_bin: str | Path | None = None,
     foldseek_pdb_db: str | Path | None = None,
@@ -655,6 +680,7 @@ def _process_one_run(
     external_threads: int = 1,
     precomputed_foldseek: dict[str, float] | None = None,
     precomputed_voroif: dict[str, float] | None = None,
+    precomputed_request: dict | None = None,
 ) -> tuple[str, list[dict]]:
     """
     Worker: process a single run dir (or reuse its per-run CSV) and return
@@ -681,6 +707,7 @@ def _process_one_run(
                 sc_backend=sc_backend,
                 ccp4_sc_bin=ccp4_sc_bin,
                 msa_dirs=msa_dirs,
+                auto_features=auto_features,
                 rate4site_mode=rate4site_mode,
                 rate4site_bin=rate4site_bin,
                 foldseek_pdb_db=foldseek_pdb_db,
@@ -715,6 +742,7 @@ def _process_one_run(
             sc_backend=sc_backend,
             ccp4_sc_bin=ccp4_sc_bin,
             msa_dirs=msa_dirs,
+            auto_features=auto_features,
             rate4site_mode=rate4site_mode,
             rate4site_bin=rate4site_bin,
             foldseek_pdb_db=foldseek_pdb_db,
@@ -724,6 +752,7 @@ def _process_one_run(
             external_threads=external_threads,
             precomputed_foldseek=precomputed_foldseek,
             precomputed_voroif=precomputed_voroif,
+            precomputed_request=precomputed_request,
         )
     elif not skip_pae_png and request is not None:
         _ensure_pae_pngs(d, csv_path, request, af2_structure=af2_structure)
@@ -772,6 +801,7 @@ def _prebatch_external_scores(
     sc_backend: str,
     ccp4_sc_bin: str | Path,
     msa_dirs: Sequence[str | Path] | None,
+    auto_features: bool,
     rate4site_mode: str,
     rate4site_bin: str | Path | None,
     foldseek_pdb_db: str | Path | None,
@@ -779,16 +809,18 @@ def _prebatch_external_scores(
     voroif_mode: str,
     voroif_dir: str | Path | None,
     threads: int,
-) -> tuple[dict[str, float] | None, dict[str, float] | None]:
-    """Batch Foldseek-Multimer and VoroIF-GNN-v2 across all cache-miss runs in one invocation."""
+) -> tuple[dict[str, dict[str, float]], dict[str, dict[str, float]], dict[str, dict]]:
+    """Batch Foldseek-Multimer and VoroIF-GNN-v2 across cache-miss runs, returning per-run slices and request identities."""
     want_fs = bool(foldseek_pdb_db)
     norm_vmode = (voroif_mode or "off").strip().lower()
     want_vo_any = norm_vmode == "on" or (norm_vmode == "auto" and voroif_runtime_available(voroif_dir))
     if not want_fs and not want_vo_any:
-        return None, None
+        return {}, {}, {}
 
     fs_items: list[tuple[str, list, list]] = []
     vo_items: list[tuple[str, list, list]] = []
+    ikey_to_run: dict[str, str] = {}
+    pre_req_by_run: dict[str, dict] = {}
     options = ParseOptions(af2_structure)
 
     for d in run_dirs:
@@ -806,6 +838,7 @@ def _prebatch_external_scores(
                 sc_backend=sc_backend,
                 ccp4_sc_bin=ccp4_sc_bin,
                 msa_dirs=msa_dirs,
+                auto_features=auto_features,
                 rate4site_mode=rate4site_mode,
                 rate4site_bin=rate4site_bin,
                 foldseek_pdb_db=foldseek_pdb_db,
@@ -814,15 +847,16 @@ def _prebatch_external_scores(
                 voroif_dir=voroif_dir,
             )
             csv_path = d / per_run_csv_name
+            req = cache.request_identity(d, csv_path, settings=settings, cache_validation=cache_validation)
             if csv_path.exists() and not force_recompute:
-                req = cache.request_identity(d, csv_path, settings=settings, cache_validation=cache_validation)
                 if _read_reusable_csv(csv_path, req) is not None:
                     continue
             if not settings.foldseek_pdb_db and not settings.voroif_enabled:
                 continue
+            prefix = str(d.resolve())
+            pre_req_by_run[prefix] = req
             run = parser.parse_run(d, options=options)
             models = run.order[:1] if models_to_analyse == "best" else run.order
-            prefix = str(d.resolve())
             for m in models:
                 structure, confidence = run.load_model(m)
                 comp = Complex(structure, confidence, contact_thresh, pae_filter, ipsae_pae_cutoff)
@@ -830,6 +864,7 @@ def _prebatch_external_scores(
                     if iface.num_intf_residues == 0 or iface.average_interface_pae > pae_filter:
                         continue
                     ikey = f"{prefix}::{m}::{iface.label}"
+                    ikey_to_run[ikey] = prefix
                     if settings.foldseek_pdb_db:
                         fs_items.append((ikey, iface.chain1, iface.chain2))
                     if settings.voroif_enabled:
@@ -837,19 +872,25 @@ def _prebatch_external_scores(
         except Exception:
             logger.debug("skipping pre-batch staging for %s; worker will handle directly", d)
 
-    fs_out = (
-        score_foldseek_multimer_interfaces(
+    fs_by_run: dict[str, dict[str, float]] = {}
+    if fs_items and foldseek_pdb_db:
+        fs_all = score_foldseek_multimer_interfaces(
             fs_items, foldseek_pdb_db, foldseek_bin=foldseek_bin, threads=threads  # type: ignore[arg-type]
         )
-        if fs_items and foldseek_pdb_db
-        else None
-    )
-    vo_out = (
-        score_voroif_gnn_interfaces(vo_items, voroif_dir=voroif_dir, threads=threads)
-        if vo_items
-        else None
-    )
-    return fs_out, vo_out
+        for ikey, val in fs_all.items():
+            rk = ikey_to_run.get(ikey)
+            if rk is not None:
+                fs_by_run.setdefault(rk, {})[ikey] = val
+
+    vo_by_run: dict[str, dict[str, float]] = {}
+    if vo_items:
+        vo_all = score_voroif_gnn_interfaces(vo_items, voroif_dir=voroif_dir, threads=threads)
+        for ikey, val in vo_all.items():
+            rk = ikey_to_run.get(ikey)
+            if rk is not None:
+                vo_by_run.setdefault(rk, {})[ikey] = val
+
+    return fs_by_run, vo_by_run, pre_req_by_run
 
 
 def process_many(
@@ -872,6 +913,7 @@ def process_many(
     sc_backend: str = "scasa",
     ccp4_sc_bin: str | Path = "sc",
     msa_dirs: Sequence[str | Path] | None = None,
+    auto_features: bool = True,
     rate4site_mode: str = "auto",
     rate4site_bin: str | Path | None = None,
     foldseek_pdb_db: str | Path | None = None,
@@ -909,9 +951,11 @@ def process_many(
     requested_threads = (os.cpu_count() or 1) if cores <= 0 else cores
     worker_cores = min(requested_threads, len(run_dirs))
 
-    pre_fs, pre_vo = (None, None)
+    pre_fs_by_run: dict[str, dict[str, float]] = {}
+    pre_vo_by_run: dict[str, dict[str, float]] = {}
+    pre_req_by_run: dict[str, dict] = {}
     if len(run_dirs) > 1 and (foldseek_pdb_db or (voroif_mode or "off").strip().lower() != "off"):
-        pre_fs, pre_vo = _prebatch_external_scores(
+        pre_fs_by_run, pre_vo_by_run, pre_req_by_run = _prebatch_external_scores(
             list(run_dirs),
             contact_thresh=contact_thresh,
             pae_filter=pae_filter,
@@ -926,6 +970,7 @@ def process_many(
             sc_backend=sc_backend,
             ccp4_sc_bin=ccp4_sc_bin,
             msa_dirs=msa_dirs,
+            auto_features=auto_features,
             rate4site_mode=rate4site_mode,
             rate4site_bin=rate4site_bin,
             foldseek_pdb_db=foldseek_pdb_db,
@@ -954,6 +999,7 @@ def process_many(
         sc_backend=sc_backend,
         ccp4_sc_bin=ccp4_sc_bin,
         msa_dirs=msa_dirs,
+        auto_features=auto_features,
         rate4site_mode=rate4site_mode,
         rate4site_bin=rate4site_bin,
         foldseek_pdb_db=foldseek_pdb_db,
@@ -961,20 +1007,36 @@ def process_many(
         voroif_mode=voroif_mode,
         voroif_dir=voroif_dir,
         external_threads=per_worker_threads,
-        precomputed_foldseek=pre_fs,
-        precomputed_voroif=pre_vo,
     )
     aggregated_rows: list[dict] = []
     logger.info("Processing %s runs with %s cores", len(run_dirs), worker_cores)
     if worker_cores == 1:
         for d in run_dirs:
+            rk = str(d)
             try:
-                aggregated_rows.extend(worker(str(d))[1])
+                aggregated_rows.extend(
+                    worker(
+                        rk,
+                        precomputed_foldseek=pre_fs_by_run.get(rk),
+                        precomputed_voroif=pre_vo_by_run.get(rk),
+                        precomputed_request=pre_req_by_run.get(rk),
+                    )[1]
+                )
             except Exception:
                 logger.exception("failed processing %s", d)
     else:
         with ProcessPoolExecutor(max_workers=worker_cores) as ex:
-            for fut in as_completed([ex.submit(worker, str(d)) for d in run_dirs]):
+            futures = [
+                ex.submit(
+                    worker,
+                    str(d),
+                    precomputed_foldseek=pre_fs_by_run.get(str(d)),
+                    precomputed_voroif=pre_vo_by_run.get(str(d)),
+                    precomputed_request=pre_req_by_run.get(str(d)),
+                )
+                for d in run_dirs
+            ]
+            for fut in as_completed(futures):
                 try:
                     aggregated_rows.extend(fut.result()[1])
                 except Exception:

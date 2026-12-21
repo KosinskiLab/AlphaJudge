@@ -483,8 +483,9 @@ def test_boltz_corrupt_pae_is_distinct_from_missing_optional_pae(tmp_path):
     path.write_bytes(b"BROKEN")
     with pytest.raises(ValueError, match="pae.npz"):
         Boltz2Parser._load_pae(path, 4, 4, np.arange(4))
-    matrix, _ = Boltz2Parser._load_pae(None, 4, 4, np.arange(4))
-    assert np.all(matrix == 100.)
+    matrix, max_pae = Boltz2Parser._load_pae(None, 4, 4, np.arange(4))
+    assert matrix is None
+    assert np.isnan(max_pae)
 
 
 def test_af2_structure_choice_and_provenance(af2_run):

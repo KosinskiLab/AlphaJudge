@@ -168,7 +168,9 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
     """
     qid_set = set(query_ids)
     scores: dict[str, float] = {qid: 0.0 for qid in query_ids}
-    if not hits_tsv.is_file() or hits_tsv.stat().st_size == 0:
+    if not hits_tsv.is_file():
+        raise FileNotFoundError(f"Foldseek multimer hits TSV missing: {hits_tsv}")
+    if hits_tsv.stat().st_size == 0:
         return scores
 
     report_chains: dict[tuple[str, int], list[str]] = {}
@@ -186,19 +188,15 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
                     report_chains[(parts[0], aid)] = t_chs
 
     grouped: dict[tuple[str, int], dict[str, tuple]] = defaultdict(dict)
+    non_empty_lines = 0
+    parsed_lines = 0
     with hits_tsv.open(errors="replace") as fh:
         for line in fh:
+            if not line.strip():
+                continue
+            non_empty_lines += 1
             p = line.rstrip("\n").split("\t")
             if len(p) < 24:
-                continue
-            qf = p[0]
-            if qf.endswith("_A"):
-                qid, qch = qf[:-2], "A"
-            elif qf.endswith("_B"):
-                qid, qch = qf[:-2], "B"
-            else:
-                continue
-            if qid not in qid_set:
                 continue
             try:
                 aid = int(p[11])
@@ -213,9 +211,23 @@ def parse_foldseek_multimer_hits_for_remote_cotm(
                 )
             except (ValueError, IndexError):
                 continue
+            parsed_lines += 1
+            qf = p[0]
+            if qf.endswith("_A"):
+                qid, qch = qf[:-2], "A"
+            elif qf.endswith("_B"):
+                qid, qch = qf[:-2], "B"
+            else:
+                continue
+            if qid not in qid_set:
+                continue
             prev = grouped[(qid, aid)].get(qch)
             if prev is None or rec[2] > prev[2]:
                 grouped[(qid, aid)][qch] = rec
+    if non_empty_lines > 0 and parsed_lines == 0:
+        raise ValueError(
+            f"Malformed Foldseek multimer hits TSV (0 valid rows out of {non_empty_lines}): {hits_tsv}"
+        )
 
     for (qid, aid), ch_dict in grouped.items():
         if "A" not in ch_dict or "B" not in ch_dict:
@@ -333,6 +345,7 @@ def resolve_voroif_app_dir(voroif_dir: str | Path | None = None) -> Path | None:
             (p / "voronota-js-fast-iface-data-graph-v2").is_file()
             and (p / "statistical_data/voromqalike_area_kbps_raw").is_file()
             and (p / "trained_gnn_models/set1").is_dir()
+            and (p / "trained_gnn_models/set2").is_dir()
         ):
             return p
     return None
@@ -386,7 +399,10 @@ def _load_voroif_v2_bundle(v2_dir_str: str):
     device = torch.device("cpu")
     models_all6 = []
     for sub in ("trained_gnn_models/set1", "trained_gnn_models/set2"):
-        for sf in sorted((v2_dir / sub).rglob("*.state")):
+        sub_dir = v2_dir / sub
+        if not sub_dir.is_dir():
+            raise FileNotFoundError(f"Missing VoroIF-GNN-v2 model directory: {sub_dir}")
+        for sf in sorted(sub_dir.rglob("*.state")):
             params = list(map(float, Path(str(sf) + ".params").read_text().strip().split()))
             m = CustomGNNvA(
                 input_size=int(params[0]),
@@ -400,6 +416,10 @@ def _load_voroif_v2_bundle(v2_dir_str: str):
             m.to(device)
             m.eval()
             models_all6.append(m)
+    if len(models_all6) != 6:
+        raise RuntimeError(
+            f"Expected 6 VoroIF-GNN-v2 checkpoints across set1/set2 in {v2_dir}, found {len(models_all6)}"
+        )
 
     node_stats = _load_stats_table(v2_dir / "statistical_data/data_graph_statistics_from_training_nodes")
     link_stats = _load_stats_table(v2_dir / "statistical_data/data_graph_statistics_from_training_links")
@@ -413,12 +433,28 @@ def score_single_voroif_v2_graph(
     link_stats: dict[str, tuple[float, float]],
     models_all6: Sequence,
 ) -> float:
-    """Evaluate 6-model VoroIF-GNN-v2 ensemble and return ``voroif_top30_pcad`` (0.0 if empty)."""
-    import torch
-
-    dt = _read_whitespace_table(nodes_path)
-    if not dt or "area" not in dt or not dt["area"]:
+    """Evaluate 6-model VoroIF-GNN-v2 ensemble and return ``voroif_top30_pcad`` (0.0 on valid 0-contact graph, NaN on missing/malformed output)."""
+    if not nodes_path.is_file():
+        logger.warning("VoroIF node table missing (voronota failed on structure): %s", nodes_path)
+        return float("nan")
+    raw_lines = [ln.strip() for ln in nodes_path.read_text(errors="replace").splitlines() if ln.strip()]
+    if not raw_lines:
+        logger.warning("VoroIF node table is empty (missing header): %s", nodes_path)
+        return float("nan")
+    headers = raw_lines[0].split()
+    required_cols = {"area", *V2_RAW_COLS_TO_COEFF}
+    if not required_cols.issubset(headers):
+        logger.warning("Malformed VoroIF node table header in %s: missing %s", nodes_path, sorted(required_cols - set(headers)))
+        return float("nan")
+    if len(raw_lines) == 1:
+        # Valid schema header with zero Voronoi contact rows -> genuine 0-contact interface
         return 0.0
+    dt = _read_whitespace_table(nodes_path)
+    if not dt or not dt.get("area"):
+        logger.warning("Malformed VoroIF node table (0 parseable data rows) in %s", nodes_path)
+        return float("nan")
+
+    import torch
 
     device = torch.device("cpu")
     raw_area = np.asarray([float(v) for v in dt["area"]], dtype=np.float64)

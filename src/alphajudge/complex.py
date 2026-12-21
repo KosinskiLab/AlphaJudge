@@ -76,7 +76,8 @@ class Complex:
                 idx += 1
             chain_indices_by_id[new_chain.id] = idxs
 
-        validate_pae(self.conf.pae_matrix, idx)
+        if self.conf.pae_matrix is not None:
+            validate_pae(self.conf.pae_matrix, idx)
 
         return res_index_map, chain_indices_by_id, filtered_chains
 

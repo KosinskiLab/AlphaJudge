@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -99,3 +100,32 @@ def test_boltz2_pair_iptm_with_wrong_dimensions_is_dropped(tmp_path, caplog):
     _, conf = Boltz2Parser().parse_run(run_dir).load_model(MODEL)
     assert conf.chain_pair_iptm is None
     assert "pair_chains_iptm dimensions" in caplog.text
+
+
+def test_boltz2_missing_pae_emits_nan_and_does_not_corrupt_metascore(tmp_path):
+    run_dir, _, _ = _write_run(tmp_path, ("A", "B", "L"))
+    (run_dir / f"pae_{MODEL}.npz").unlink()
+
+    _, conf = Boltz2Parser().parse_run(run_dir).load_model(MODEL)
+    assert conf.pae_matrix is None
+    assert math.isnan(conf.max_pae)
+
+    out = process(str(run_dir), 8.0, 100.0, "best", skip_pae_png=False, skip_biophysical_scores=False)
+    assert not (run_dir / f"pae_{MODEL}.png").exists()
+
+    with out.open() as fh:
+        (row,) = list(csv.DictReader(fh))
+    for col in (
+        "average_interface_pae",
+        "interface_ipSAE",
+        "interface_LIS",
+        "interface_cLIS",
+        "interface_iLIS",
+        "interface_pDockQ2",
+        "interface_ccc",
+    ):
+        assert math.isnan(float(row[col])), f"expected NaN for {col}, got {row[col]!r}"
+
+    assert row["metascore_v4_regime"] == "without_cp"
+    assert 0.0 <= float(row["interface_meta_score_v4"]) <= 1.0
+    assert 0.0 < float(row["interface_meta_posterior_v4"]) < 1.0

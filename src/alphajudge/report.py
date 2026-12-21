@@ -88,8 +88,8 @@ _MARKER = "#0b0b0b"
 
 _REPORT_TITLE = "AlphaJudge Interface validation Report"
 _BENCHMARK_TAG = (
-    "benchmark_26 full unfiltered v3, interacting pairs only "
-    "(n=12,163; per-backend: AF2 6,036 / AF3 6,127)"
+    "benchmark_26 full unfiltered v3 "
+    "(positive-pair percentiles n=12,163 + negative-tail Fisher calibration; AF2 / AF3)"
 )
 
 _GRADIENT = np.tile(np.linspace(0.0, 1.0, 1024), (2, 1))
@@ -203,11 +203,9 @@ def _read_csv_rows(path: Path) -> list[dict[str, str]]:
 
 
 def _row_meta_score(row: Mapping[str, Any]) -> float | None:
-    # Always recompute from the current (positives-only) calibration so the
-    # Meta marker stays consistent with the freshly recalibrated feature
-    # sliders. A precomputed ``interface_meta_score`` column from an older or
-    # externally merged CSV could carry the legacy all-rows calibration; only
-    # fall back to it when the raw feature columns are unavailable.
+    # Recompute from the current Fisher negative-tail calibration so the Meta
+    # score stays consistent across older and newly scored CSVs; only fall back
+    # to the stored column when raw calibrated feature columns are unavailable.
     computed = interface_meta_score(row)
     if math.isfinite(computed):
         return computed
@@ -438,7 +436,7 @@ def _metric_rows_for_slider_panel(
 
     if include_overall:
         score = _row_meta_score(row)
-        rows.append(("Meta score", score, score, "", "overall"))
+        rows.append(("Meta score (Fisher)", score, score, "", "overall"))
 
     backend = infer_backend(row)
     for group_tag, features in groups:
@@ -464,7 +462,7 @@ def _draw_percentile_legend(
     x: float,
     y: float,
     w: float,
-    label: str = "Percentile vs interacting (positive) benchmark pairs",
+    label: str = "Individual rows: positive-pair percentile [0–1]; Meta score: Fisher negative-tail score [0–1]",
 ) -> None:
     ax = _text_axes(fig, (x, y, w, 0.032))
     ax.add_patch(
@@ -511,17 +509,22 @@ def _draw_slider_panel(
     bar_h = L["bar_height"]
 
     # Vertical layout: row height shrinks if the panel has to fit many rows.
-    # Inter-group gap pushes the metascore / AF / biophys blocks apart.
+    # Extra gap after the Fisher overall row holds the sub-header for the
+    # positive-reference percentile block so the two scales are never conflated.
+    has_overall = rows[0][4] == "overall"
+    has_features = any(r[4] != "overall" for r in rows)
     group_gap = 0.012
-    n_group_changes = sum(
-        1 for i in range(1, n_rows) if rows[i][4] != rows[i - 1][4]
-    )
-    available = height - 0.075 - n_group_changes * group_gap
+    overall_gap = 0.034 if (has_overall and has_features) else group_gap
+    total_gaps = 0.0
+    for i in range(1, n_rows):
+        if rows[i][4] != rows[i - 1][4]:
+            total_gaps += overall_gap if rows[i - 1][4] == "overall" else group_gap
+    available = height - 0.075 - total_gaps
     row_h = min(L["row_height"], max(0.026, available / max(1, n_rows)))
     header_y = top - 0.012
 
-    # Column headers - no beige band, no boxed cells.
-    for hx, text in ((label_right - 0.020, "Metric"), (bar_x + bar_w / 2, "Percentile Ranks"),
+    top_scale_hdr = "Fisher Score [0–1]" if has_overall else "Positive-Reference Percentiles"
+    for hx, text in ((label_right - 0.020, "Metric"), (bar_x + bar_w / 2, top_scale_hdr),
                      (value_x + 0.035, "Value")):
         fig.text(hx, header_y, text, ha="center", va="center", fontsize=10, color="#111111")
 
@@ -529,12 +532,27 @@ def _draw_slider_panel(
     centers: list[float] = []
     cur_y = top - 0.048
     prev_group: str | None = None
+    feat_header_y: float | None = None
     for _label, _raw, _pct, _units, group in rows:
         if prev_group is not None and group != prev_group:
-            cur_y -= group_gap
+            if prev_group == "overall":
+                feat_header_y = cur_y - overall_gap * 0.35
+                cur_y -= overall_gap
+            else:
+                cur_y -= group_gap
         centers.append(cur_y)
         cur_y -= row_h
         prev_group = group
+    if feat_header_y is not None:
+        fig.text(
+            bar_x + bar_w / 2,
+            feat_header_y,
+            "Positive-Reference Percentiles",
+            ha="center",
+            va="center",
+            fontsize=8.6,
+            color="#333333",
+        )
 
     # Rows: label, thin gradient bar, raw value. All rows share the same
     # typography (PDB-validation-style uniform treatment); the inter-group
@@ -711,8 +729,8 @@ def _quality_page(
                       transform=intro_ax.transAxes)
     intro_ax.text(
         0.0, 0.05,
-        "Percentile scores ranging between 0-100 for AlphaJudge interface metrics are shown in "
-        "the following graphic.",
+        "Weighted Fisher Meta score [0–1] (top) and positive-reference percentiles for individual "
+        "AlphaJudge interface metrics are shown in the following graphic.",
         fontsize=10, ha="left", va="bottom", transform=intro_ax.transAxes,
     )
 
@@ -787,7 +805,7 @@ def _per_interface_page(
         intro_ax = _text_axes(fig, (0.10, 0.83, 0.80, 0.06))
         for y, line in (
             (1.0, "Each row is one chain pair detected by AlphaJudge."),
-            (0.55, f"Meta averages up to {len(META_SCORE_FEATURES)} available feature percentiles; "
+            (0.55, f"Meta combines up to {len(META_SCORE_FEATURES)} weighted Fisher negative-tail feature scores; "
                    "Nfeat gives the count used for each row."),
         ):
             intro_ax.text(0.0, y, line, fontsize=9, ha="left", va="top", transform=intro_ax.transAxes)
@@ -1015,9 +1033,9 @@ def _aggregate_cover_page(
     _draw_meta_block(fig, x=0.10, y=0.68, w=0.80, h=0.13, pairs=meta)
 
     info = [
-        "This report scores AlphaFold-predicted complexes against the",
-        "AlphaJudge interacting (positive) reference set.",
-        "All percentiles are archive percentiles; higher is better.",
+        "This report summarizes weighted Fisher negative-tail Meta scores [0–1]",
+        "and positive-reference archive percentiles for individual AlphaJudge",
+        "metrics; higher values indicate stronger predicted interfaces.",
     ]
     _draw_info_box(fig, x=0.13, y=0.54, w=0.74, h=0.11, lines=info)
 
@@ -1168,7 +1186,7 @@ def generate_per_run_report(
     entry_id = _truncate(run_dir.name, 36)
     backend = _detect_backend(rows)
     score = _row_meta_score(best)
-    score_label = "n/a" if score is None else f"{score:.3f} ({_decile_label(score)})"
+    score_label = "n/a" if score is None else f"{score:.3f} (Fisher [0–1])"
 
     meta_pairs: list[tuple[str, str]] = [
         ("Complex", run_dir.name),
@@ -1181,9 +1199,9 @@ def generate_per_run_report(
     ]
     info_lines = [
         "AlphaJudge interface validation report.",
-        "Each metric is converted to its archive percentile against the frozen",
-        "distribution of interacting (positive) benchmark pairs; the overall meta",
-        "score is the unweighted mean over available features.",
+        "Individual metric sliders show archive percentiles against interacting",
+        "(positive) benchmark pairs; the overall Meta score is a weighted",
+        "Fisher negative-tail score on [0, 1] calibrated against non-interactors.",
     ]
     software_lines: list[tuple[str, str]] = [
         ("Reference distribution", _BENCHMARK_TAG),

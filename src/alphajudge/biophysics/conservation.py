@@ -87,7 +87,7 @@ _R4S_LINE_RE = re.compile(
     r"(?:\s+\[\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\]\s+([-+0-9.eE]+))?"
 )
 
-_MONOMER_TRACK_CACHE: dict[tuple[str, bool, str], dict] = {}
+_MONOMER_TRACK_CACHE: dict[tuple[str, bool, tuple[str, str]], dict] = {}
 _MONOMER_TRACK_CACHE_MAX = 128
 
 
@@ -470,13 +470,14 @@ def _compute_monomer_profile(
 ) -> dict:
     """Compute (and cache in memory) M2 and M3 pure-NumPy JSD/BLOSUM + optional Rate4Site tracks."""
     q_seq = unpaired_records[0][1]
+    capped_records = unpaired_records[:25000]
     digest = hashlib.sha256()
-    digest.update(q_seq.encode("ascii", errors="replace"))
-    digest.update(f"|n={len(unpaired_records)}|".encode())
-    for _, s in (list(unpaired_records[:8]) + list(unpaired_records[-4:])):
+    digest.update(f"n={len(capped_records)}\n".encode("ascii"))
+    for _, s in capped_records:
         digest.update(s.encode("ascii", errors="replace"))
+        digest.update(b"\n")
     use_r4s = r4s_bins is not None
-    r4s_key = str(r4s_bins[0]) if r4s_bins is not None else ""
+    r4s_key = (str(r4s_bins[0]), str(r4s_bins[1] or "")) if r4s_bins is not None else ("", "")
     cache_key = (digest.hexdigest(), use_r4s, r4s_key)
     cached = _MONOMER_TRACK_CACHE.get(cache_key)
     if cached is not None:
@@ -552,21 +553,74 @@ def _chain_protein_residues_and_seq(chain_residues: Sequence) -> tuple[list, str
     return kept, "".join(chars)
 
 
+_SAFE_PICKLE_GLOBALS: frozenset[tuple[str, str]] = frozenset({
+    ("builtins", "dict"),
+    ("builtins", "list"),
+    ("builtins", "tuple"),
+    ("builtins", "set"),
+    ("builtins", "frozenset"),
+    ("builtins", "bytes"),
+    ("builtins", "bytearray"),
+    ("builtins", "str"),
+    ("builtins", "int"),
+    ("builtins", "float"),
+    ("builtins", "bool"),
+    ("builtins", "complex"),
+    ("builtins", "slice"),
+    ("_codecs", "encode"),
+    ("codecs", "encode"),
+    ("collections", "OrderedDict"),
+    ("numpy", "ndarray"),
+    ("numpy", "dtype"),
+    ("numpy.core.multiarray", "_reconstruct"),
+    ("numpy.core.multiarray", "scalar"),
+    ("numpy.core.numeric", "_frombuffer"),
+    ("numpy._core.multiarray", "_reconstruct"),
+    ("numpy._core.multiarray", "scalar"),
+    ("numpy._core.numeric", "_frombuffer"),
+})
+_STUB_MODULE_PREFIXES: tuple[str, ...] = ("alphapulldown.", "alphafold.data.")
+_STUB_EXACT_GLOBALS: frozenset[tuple[str, str]] = frozenset({
+    ("pathlib", "PosixPath"),
+    ("pathlib", "WindowsPath"),
+    ("pathlib", "Path"),
+})
+
+
 class _FeatureObjectStub:
-    """Passive stub allowing MonomericObject pickles to load without alphapulldown installed."""
+    """Passive stub allowing AlphaPulldown/AlphaFold objects to unpickle safely without code execution."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def __setstate__(self, state) -> None:
+        if isinstance(state, dict):
+            self.__dict__.update(state)
 
 
 class _SafeFeatureUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str):
-        if module.startswith(("numpy", "builtins", "collections", "_codecs", "copyreg")):
+        if (module, name) in _SAFE_PICKLE_GLOBALS:
             return super().find_class(module, name)
-        return _FeatureObjectStub
+        if (
+            (module, name) in _STUB_EXACT_GLOBALS
+            or module == "alphapulldown"
+            or module.startswith(_STUB_MODULE_PREFIXES)
+            or name.endswith("MonomericObject")
+        ):
+            return _FeatureObjectStub
+        raise pickle.UnpicklingError(f"Disallowed pickle global: {module}.{name}")
+
+
+def safe_pickle_load(handle):
+    """Deserialize an AlphaFold/AlphaPulldown pickle using the restricted data-only unpickler."""
+    return _SafeFeatureUnpickler(handle).load()
 
 
 def _decode_feature_pkl_msa(pkl_path: Path) -> tuple[str, list[tuple[str, str]]] | None:
     try:
         with _open_binary_maybe_compressed(pkl_path) as fh:
-            obj = _SafeFeatureUnpickler(fh).load()
+            obj = safe_pickle_load(fh)
     except Exception:
         return None
     if isinstance(obj, _FeatureObjectStub):
@@ -590,7 +644,7 @@ def _decode_feature_pkl_msa(pkl_path: Path) -> tuple[str, list[tuple[str, str]]]
     if msa is None:
         return None
     arr = np.asarray(msa)
-    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
+    if arr.dtype == object or arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
         return None
     arr_clip = np.clip(arr.astype(np.int32), 0, len(_HHBLITS_ID_TO_CHAR) - 1)
     char_mat = _HHBLITS_ID_TO_CHAR[arr_clip]
@@ -631,13 +685,59 @@ def _is_within(path: Path, parent: Path) -> bool:
         return False
 
 
+def _trusted_sibling_features_dirs(
+    resolved_run: Path,
+    *,
+    auto_features: bool = True,
+) -> list[Path]:
+    """
+    Return trusted AlphaPulldown sibling ``../features`` / ``../../features`` directories.
+
+    Rejects filesystem-root directories, world-writable directories, and (on POSIX)
+    directories owned by another user so multi-user shared scratch spaces cannot inject
+    unexpected pickles.
+    """
+    if not auto_features:
+        return []
+    out: list[Path] = []
+    try:
+        run_st = resolved_run.stat()
+    except OSError:
+        run_st = None
+    euid = os.geteuid() if hasattr(os, "geteuid") else None
+
+    for auto_feat in (resolved_run.parent.parent / "features", resolved_run.parent / "features"):
+        try:
+            if not auto_feat.is_dir():
+                continue
+            resolved_feat = auto_feat.resolve()
+            if resolved_feat.parent == resolved_feat.parent.parent:
+                continue  # Never probe /features at filesystem root
+            st = resolved_feat.stat()
+            if st.st_mode & 0o002:
+                continue  # Reject world-writable shared directories
+            if euid is not None:
+                allowed_uids = {euid}
+                if run_st is not None:
+                    allowed_uids.add(run_st.st_uid)
+                if st.st_uid not in allowed_uids:
+                    continue
+            if resolved_feat not in out:
+                out.append(resolved_feat)
+        except OSError:
+            continue
+    return out
+
+
 def list_external_msa_candidate_files(
     run_dir: Path,
     msa_dirs: Sequence[str | Path] = (),
+    *,
+    auto_features: bool = True,
 ) -> list[Path]:
     """
     Enumerate external MSA files outside ``run_dir`` that ``discover_run_chain_msas``
-    may inspect (from explicit ``msa_dirs`` or auto-discovered sibling AlphaPulldown
+    may inspect (from explicit ``msa_dirs`` or trusted sibling AlphaPulldown
     ``features/`` directories) so cache provenance tracks external MSA edits.
     """
     try:
@@ -717,24 +817,18 @@ def list_external_msa_candidate_files(
         for pp in matched_pkls:
             _add(pp)
 
-    # 4. Auto-discovered AlphaPulldown sibling features/ directories (token-matched only)
-    try:
-        for auto_feat in (resolved_run.parent.parent / "features", resolved_run.parent / "features"):
-            if not auto_feat.is_dir():
-                continue
-            resolved_feat = auto_feat.resolve()
-            if any(resolved_feat == r for r in explicit_roots):
-                continue
-            for tok in name_tokens:
-                for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
-                    exact = resolved_feat / f"{tok}{ext}"
-                    if exact.is_file():
-                        _add(exact)
-                for pref in sorted(resolved_feat.glob(f"{tok}*.pkl*"))[:8]:
-                    if pref.is_file() and not pref.name.startswith("result_"):
-                        _add(pref)
-    except OSError:
-        pass
+    # 4. Trusted AlphaPulldown sibling features/ directories (token-matched only)
+    for resolved_feat in _trusted_sibling_features_dirs(resolved_run, auto_features=auto_features):
+        if any(resolved_feat == r for r in explicit_roots):
+            continue
+        for tok in name_tokens:
+            for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
+                exact = resolved_feat / f"{tok}{ext}"
+                if exact.is_file():
+                    _add(exact)
+            for pref in sorted(resolved_feat.glob(f"{tok}*.pkl*"))[:8]:
+                if pref.is_file() and not pref.name.startswith("result_"):
+                    _add(pref)
 
     candidates.sort(key=lambda p: str(p))
     return candidates
@@ -745,14 +839,20 @@ def discover_run_chain_msas(
     chains: Sequence,
     *,
     msa_dirs: Sequence[str | Path] = (),
+    auto_features: bool = True,
 ) -> dict[str, tuple[list[tuple[str, str]], np.ndarray]]:
     """
     Auto-discover aligned monomer MSAs for each scored protein chain in ``chains``.
 
     Searches ``run_dir`` and optional ``msa_dirs`` across:
-      1. AF3 ``*_data.json(.gz/.xz)`` (``sequences[*].protein.{id, sequence, unpairedMsa, pairedMsa}``)
+      1. AF3 ``*_data.json(.gz/.xz)`` (or a direct JSON file passed via ``msa_dirs``)
       2. AF2 / ColabFold / AlphaPulldown ``msas/<chain>/*.a3m*``, ``msas/*.a3m*``, ``*.a3m*``
-      3. AlphaPulldown monomer feature pickles ``*.pkl(.gz/.xz)`` (``msa`` array) and ``*.json(.gz/.xz)``
+      3. AlphaPulldown monomer feature pickles ``*.pkl(.gz/.xz)`` in explicit ``msa_dirs``
+         or trusted sibling AlphaPulldown ``features/`` directories (disable via ``auto_features=False``)
+
+    Explicit ``msa_dirs`` entries take precedence over local run files and deeper MSAs
+    replace shallower matches; empty single-sequence entries (``len(recs) <= 1``) are
+    ignored so missing MSAs yield ``NaN`` rather than blocking external sources.
 
     Returns ``{chain_id: (records, struct_to_msa_index_map)}`` for every chain with a verified MSA.
     """
@@ -766,37 +866,60 @@ def discover_run_chain_msas(
     if not chain_targets:
         return {}
 
-    search_roots: list[Path] = [Path(run_dir)]
+    try:
+        resolved_run = Path(run_dir).resolve()
+    except OSError:
+        resolved_run = Path(run_dir)
+
+    explicit_roots: list[Path] = []
     for extra in msa_dirs:
         if extra:
-            ep = Path(extra)
-            if ep.exists() and ep not in search_roots:
-                search_roots.append(ep)
+            try:
+                ep = Path(extra).expanduser().resolve()
+            except OSError:
+                continue
+            if ep.exists() and ep not in explicit_roots:
+                explicit_roots.append(ep)
 
-    found: dict[str, tuple[list[tuple[str, str]], np.ndarray]] = {}
+    # Search explicit msa_dirs (priority=1) and local run_dir (priority=0)
+    search_roots: list[tuple[Path, int]] = [(ep, 1) for ep in explicit_roots]
+    if resolved_run not in explicit_roots:
+        search_roots.append((resolved_run, 0))
 
-    def _try_register(cand_seq: str, recs: list[tuple[str, str]], preferred_cids: Sequence[str] = ()) -> None:
-        if not recs or not cand_seq:
+    found: dict[str, tuple[list[tuple[str, str]], np.ndarray, int]] = {}
+
+    def _try_register(
+        cand_seq: str,
+        recs: list[tuple[str, str]],
+        preferred_cids: Sequence[str] = (),
+        *,
+        source_priority: int = 0,
+    ) -> None:
+        if len(recs) <= 1 or not cand_seq:
             return
-        check_order = [c for c in preferred_cids if c in chain_targets and c not in found] + [
-            c for c in chain_targets if c not in found and c not in preferred_cids
+        pref = [c for c in preferred_cids if c in chain_targets]
+        rest = [c for c in chain_targets if c not in pref]
+        check_order = [c for c in pref + rest if c not in found] + [
+            c for c in pref + rest if c in found
         ]
         for cid in check_order:
             idx_map = align_struct_seq_to_monomer(chain_targets[cid], cand_seq)
             if idx_map is not None:
-                # Prefer deeper MSA if multiple sources exist
                 prev = found.get(cid)
-                if prev is None or len(recs) > len(prev[0]):
-                    found[cid] = (recs, idx_map)
+                if prev is None or (source_priority, len(recs)) > (prev[2], len(prev[0])):
+                    found[cid] = (recs, idx_map, source_priority)
 
-    # 1. AF3 *_data.json(.gz/.xz)
-    for root in search_roots:
-        if not root.is_dir():
-            continue
-        json_cands = sorted(root.glob("*data*.json*"))
-        for jp in json_cands:
-            if jp.name.endswith(".meta.json"):
+    # 1. AF3 *_data.json(.gz/.xz) or direct JSON file in --msa-dir
+    for root, prio in search_roots:
+        if root.is_file():
+            if ".json" not in root.name.lower() or root.name.endswith(".meta.json"):
                 continue
+            json_cands = [root]
+        elif root.is_dir():
+            json_cands = [jp for jp in sorted(root.glob("*data*.json*")) if not jp.name.endswith(".meta.json")]
+        else:
+            continue
+        for jp in json_cands:
             try:
                 with _open_text_maybe_compressed(jp) as fh:
                     obj = json.load(fh)
@@ -826,20 +949,19 @@ def discover_run_chain_msas(
                     if len(s) == L and s not in seen_s:
                         seen_s.add(s)
                         merged.append((f"h{len(merged)}", s))
-                if len(merged) > 1 or ("unpairedMsa" in prot or "pairedMsa" in prot):
-                    _try_register(seq, merged, pref_ids)
-
-    if len(found) == len(chain_targets):
-        return found
+                if len(merged) > 1:
+                    _try_register(seq, merged, pref_ids, source_priority=prio)
 
     # 2. A3M directories & files (AF2 msas/<chain>/*.a3m*, ColabFold *.a3m*, --msa-dir *.a3m*)
-    for root in search_roots:
-        if root.is_file() and (".a3m" in root.name.lower()):
+    for root, prio in search_roots:
+        if root.is_file():
+            if ".a3m" not in root.name.lower():
+                continue
             try:
                 with _open_text_maybe_compressed(root) as fh:
                     recs = parse_a3m_clean(fh.read())
-                if recs:
-                    _try_register(recs[0][1].replace("-", ""), recs)
+                if len(recs) > 1:
+                    _try_register(recs[0][1].replace("-", ""), recs, source_priority=prio)
             except Exception:
                 pass
             continue
@@ -873,8 +995,8 @@ def discover_run_chain_msas(
                             if len(s) == len(q_seq) and s not in seen_s:
                                 seen_s.add(s)
                                 combined_recs.append((f"h{len(combined_recs)}", s))
-                    if q_seq and combined_recs:
-                        _try_register(q_seq, combined_recs, [sub.name])
+                    if q_seq and len(combined_recs) > 1:
+                        _try_register(q_seq, combined_recs, [sub.name], source_priority=prio)
 
             # Flat msas/*.a3m layout (e.g. msas/A.a3m or ColabFold)
             for a3m_p in sorted(msas_root.glob("*.a3m*")):
@@ -885,9 +1007,9 @@ def discover_run_chain_msas(
                         recs = parse_a3m_clean(fh.read())
                 except Exception:
                     continue
-                if recs and "-" not in recs[0][1]:
+                if len(recs) > 1 and "-" not in recs[0][1]:
                     stem_cid = a3m_p.name.split(".")[0]
-                    _try_register(recs[0][1], recs, [stem_cid])
+                    _try_register(recs[0][1], recs, [stem_cid], source_priority=prio)
 
         # Top-level *.a3m* in run_dir or --msa-dir
         for a3m_p in sorted(root.glob("*.a3m*")):
@@ -898,33 +1020,24 @@ def discover_run_chain_msas(
                     recs = parse_a3m_clean(fh.read())
             except Exception:
                 continue
-            if recs and "-" not in recs[0][1]:
+            if len(recs) > 1 and "-" not in recs[0][1]:
                 stem_cid = a3m_p.name.split(".")[0]
-                _try_register(recs[0][1], recs, [stem_cid])
+                _try_register(recs[0][1], recs, [stem_cid], source_priority=prio)
 
-    if len(found) == len(chain_targets):
-        return found
+    # 3. AlphaPulldown monomer feature pickles (*.pkl*) in explicit --msa-dir or trusted sibling features/
+    name_tokens = _extract_name_tokens(resolved_run.name)
+    pkl_roots: list[tuple[Path, bool, int]] = [(ep, True, 1) for ep in explicit_roots]
+    if len(found) < len(chain_targets):
+        for resolved_feat in _trusted_sibling_features_dirs(resolved_run, auto_features=auto_features):
+            if all(resolved_feat != r for r, _, _ in pkl_roots):
+                pkl_roots.append((resolved_feat, False, 0))
 
-    # 3. AlphaPulldown monomer feature pickles (*.pkl*) in --msa-dir or sibling AlphaPulldown features/
-    name_tokens = _extract_name_tokens(Path(run_dir).resolve().name)
-    pkl_roots: list[tuple[Path, bool]] = []
-    for root in search_roots:
-        if root == Path(run_dir) and not msa_dirs:
-            continue
-        pkl_roots.append((root, True))
-    # Also auto-check standard AlphaPulldown campaign sibling features/ for exact pair-name tokens
-    try:
-        resolved_run = Path(run_dir).resolve()
-        for auto_feat in (resolved_run.parent.parent / "features", resolved_run.parent / "features"):
-            if auto_feat.is_dir() and all(auto_feat != r for r, _ in pkl_roots):
-                pkl_roots.append((auto_feat, False))
-    except OSError:
-        pass
-
-    for root, allow_broad_scan in pkl_roots:
+    for root, allow_broad_scan, prio in pkl_roots:
+        if prio == 0 and len(found) == len(chain_targets):
+            break
         if root.is_file():
-            cand_pkls = [root]
-        else:
+            cand_pkls = [root] if ".pkl" in root.name.lower() else []
+        elif root.is_dir():
             cand_pkls = []
             seen_pkls: set[Path] = set()
             for tok in name_tokens:
@@ -939,18 +1052,20 @@ def discover_run_chain_msas(
                         seen_pkls.add(pref)
             if allow_broad_scan and len(cand_pkls) < len(chain_targets):
                 for pp in sorted(p for p in root.glob("*.pkl*") if not p.name.startswith("result_"))[:64]:
-                    if pp not in seen_pkls:
+                    if pp.is_file() and pp not in seen_pkls:
                         cand_pkls.append(pp)
                         seen_pkls.add(pp)
+        else:
+            continue
 
         for pp in cand_pkls:
             decoded = _decode_feature_pkl_msa(pp)
             if decoded is not None:
-                _try_register(decoded[0], decoded[1])
-            if len(found) == len(chain_targets):
-                return found
+                _try_register(decoded[0], decoded[1], source_priority=prio)
+            if prio == 0 and len(found) == len(chain_targets):
+                break
 
-    return found
+    return {cid: (recs, idx_map) for cid, (recs, idx_map, _) in found.items()}
 
 
 def _safe_mean(arr: np.ndarray, default: float = 0.0) -> float:
@@ -1163,7 +1278,7 @@ def score_interface_conservation(
     rate4site_mode: str = "auto",
 ) -> InterfaceConservationResult:
     """
-    Compute pure-NumPy Henikoff-JSD/BLOSUM62 O-Ring conservation (``zerotree_jsd_blosum_oring``)
+    Compute pure-NumPy Henikoff-JSD/BLOSUM62 core-enriched interface conservation (``zerotree_jsd_blosum_oring``)
     and optional Rate4Site ConSurf Empirical Bayes (``s6_sig44_lowpack_3dcore_1dslim``)
     for one scored protein interface.
 
@@ -1221,7 +1336,7 @@ def score_interface_conservation(
     rim_mA = (dsA >= 1.0) & (~core_mA)
     rim_mB = (dsB >= 1.0) & (~core_mB)
 
-    # 1. Pure-NumPy Zero-Tree Henikoff JSD + BLOSUM62 O-Ring score
+    # 1. Pure-NumPy Zero-Tree Henikoff JSD + BLOSUM62 core-enriched interface conservation score
     m2_jsd_szA = _surf_z(profA["m2_jsd"][mapA], expA)
     m2_jsd_szB = _surf_z(profB["m2_jsd"][mapB], expB)
     m2_blo_szA = _surf_z(profA["m2_blosum"][mapA], expA)

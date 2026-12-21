@@ -63,6 +63,14 @@ def main() -> None:
         help="Additional directory or file to search for monomer MSAs (.a3m, AF3 *_data.json, or AlphaPulldown monomer .pkl); repeatable.",
     )
     p.add_argument(
+        "--no_auto_features",
+        "--no-auto-features",
+        dest="auto_features",
+        action="store_false",
+        default=True,
+        help="Disable automatic probing of sibling AlphaPulldown ../features and ../../features directories for monomer MSAs.",
+    )
+    p.add_argument(
         "--rate4site_mode",
         "--rate4site-mode",
         dest="rate4site_mode",
@@ -207,6 +215,7 @@ def main() -> None:
         sc_backend=args.sc_backend,
         ccp4_sc_bin=args.ccp4_sc_bin,
         msa_dirs=args.msa_dirs,
+        auto_features=args.auto_features,
         rate4site_mode=args.rate4site_mode,
         rate4site_bin=args.rate4site_bin,
         foldseek_pdb_db=args.foldseek_pdb_db,
