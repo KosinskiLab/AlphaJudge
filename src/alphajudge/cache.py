@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
 import platform
+import sys
 import tempfile
 
 from .parsers import ParseOptions
@@ -44,6 +46,9 @@ class ScoringSettings:
     foldseek_bin: str = ""
     voroif_dir: str = ""
     auto_features: bool = True
+    mode: str = "standard"
+    skip_conservation: bool = False
+    external_models: str = "best"
 
     def __post_init__(self) -> None:
         import math
@@ -58,6 +63,23 @@ class ScoringSettings:
             )
         if self.sc_backend not in {"scasa", "ccp4"}:
             raise ValueError(f"sc_backend must be 'scasa' or 'ccp4', got {self.sc_backend!r}")
+        if self.models_to_analyse not in {"auto", "best", "all"}:
+            raise ValueError(
+                f"models_to_analyse must be 'auto', 'best', or 'all', got {self.models_to_analyse!r}"
+            )
+        norm_mode = (self.mode or "standard").strip().lower()
+        if norm_mode == "thorough":
+            norm_mode = "slow"
+        if norm_mode not in {"fast", "standard", "slow"}:
+            raise ValueError(
+                f"mode must be 'fast', 'standard', 'slow', or 'thorough', got {self.mode!r}"
+            )
+        if norm_mode != self.mode:
+            object.__setattr__(self, "mode", norm_mode)
+        if self.external_models not in {"best", "all"}:
+            raise ValueError(
+                f"external_models must be 'best' or 'all', got {self.external_models!r}"
+            )
 
 
 def file_digest(path: Path) -> str:
@@ -89,10 +111,11 @@ def file_fingerprint(path: Path) -> dict[str, int]:
     }
 
 
-def software_identity() -> dict:
+@lru_cache(maxsize=4)
+def _cached_software_identity(aj_pkg_version: str, aj_dunder_version: str) -> dict:
     root = Path(__file__).parent
-    dependencies = {}
-    for package in ("alphajudge", "numpy", "scipy", "biopython", "matplotlib"):
+    dependencies = {"alphajudge": aj_dunder_version or aj_pkg_version}
+    for package in ("numpy", "scipy", "biopython", "matplotlib"):
         try:
             dependencies[package] = version(package)
         except PackageNotFoundError:
@@ -111,6 +134,20 @@ def software_identity() -> dict:
         "packages": dependencies,
         "source": {str(p.relative_to(root)): file_digest(p) for p in tracked_files},
     }
+
+
+def software_identity() -> dict:
+    try:
+        aj_pkg_ver = version("alphajudge")
+    except PackageNotFoundError:
+        aj_pkg_ver = "uninstalled"
+    aj_mod = sys.modules.get("alphajudge")
+    aj_dunder_ver = str(getattr(aj_mod, "__version__", "") or "")
+    return _cached_software_identity(aj_pkg_ver, aj_dunder_ver)
+
+
+software_identity.cache_clear = _cached_software_identity.cache_clear  # type: ignore[attr-defined]
+software_identity.cache_info = _cached_software_identity.cache_info  # type: ignore[attr-defined]
 
 
 def request_identity(
@@ -136,8 +173,11 @@ def request_identity(
         return file_digest(p) if cache_validation == "content" else file_fingerprint(p)
 
     external_inputs = {}
-    for ext_path in list_external_msa_candidate_files(directory, settings.msa_dirs, auto_features=settings.auto_features):
-        external_inputs[str(ext_path)] = _fp(ext_path)
+    if not settings.skip_conservation:
+        for ext_path in list_external_msa_candidate_files(
+            directory, settings.msa_dirs, auto_features=settings.auto_features
+        ):
+            external_inputs[str(ext_path)] = _fp(ext_path)
 
     external_tools = {}
     tool_files: list[Path] = []
@@ -211,6 +251,8 @@ def write_manifest(
     models: list[str],
     structure_files: dict[str, str],
     pae_pngs: dict | None = None,
+    models_loaded: int | None = None,
+    chain_pair_slots: list[dict[str, str]] | None = None,
 ) -> None:
     manifest = {
         "request": request,
@@ -221,6 +263,10 @@ def write_manifest(
         "structure_files": structure_files,
         "pae_pngs": pae_pngs or {},
     }
+    if models_loaded is not None:
+        manifest["models_loaded"] = int(models_loaded)
+    if chain_pair_slots is not None:
+        manifest["chain_pair_slots"] = list(chain_pair_slots)
     _write_manifest_data(csv_path, manifest)
 
 
