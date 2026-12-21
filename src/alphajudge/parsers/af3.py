@@ -7,6 +7,7 @@ import re
 import numpy as np
 from . import BaseParser, ParseOptions, Run
 from ..confidence import SCOPE_INCLUDES_EXCLUDED_TOKENS, SCOPE_SCORED_RESIDUES, Confidence
+from ..contact_probs import distogram_shells_from_logits
 from ..geometry import is_pae_token_residue
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,13 @@ class _ResidueTokens:
         if self.index is None or token_matrix.shape != (n, n):
             return None
         return token_matrix[np.ix_(self.index, self.index)]
+
+    def select_3d(self, token_tensor: np.ndarray) -> np.ndarray | None:
+        """The residue-by-residue-by-bins block of a 3D token tensor, or None."""
+        n = self.token_count
+        if self.index is None or token_tensor.ndim != 3 or token_tensor.shape[:2] != (n, n):
+            return None
+        return token_tensor[np.ix_(self.index, self.index)]
 
 
 class AF3Parser(BaseParser):
@@ -101,6 +109,13 @@ class AF3Parser(BaseParser):
             except (ValueError, TypeError) as exc:
                 raise ValueError(f"{matrix_path}: {exc}") from exc
             contact_probs = self._normalize_contact_probs_af3(matrix, residue_tokens)
+            cp_source = "af3_contact_probs" if contact_probs is not None else None
+            p_cp8_npz, p_tight, p_med, p_ext10 = self._load_optional_distogram_af3(
+                d, model, job_prefix, is_best_model, residue_tokens
+            )
+            if contact_probs is None and p_cp8_npz is not None:
+                contact_probs = p_cp8_npz
+                cp_source = "af3_distogram_npz"
             plddt = self._plddt(chains, rim)
             global_scope = (
                 SCOPE_INCLUDES_EXCLUDED_TOKENS
@@ -113,9 +128,13 @@ class AF3Parser(BaseParser):
                 iptm=iptm, ptm=ptm, iptm_ptm=iptm_ptm, confidence_score=ranking_score,
                 plddt_residue=plddt, chain_pair_iptm=chain_pair_iptm,
                 contact_prob_matrix=contact_probs,
-                contact_prob_source="af3_contact_probs" if contact_probs is not None else None,
+                contact_prob_source=cp_source,
                 chain_pair_iptm_chain_ids=summary_chain_ids,
                 global_confidence_scope=global_scope,
+                distogram_tight_matrix=p_tight,
+                distogram_med_matrix=p_med,
+                distogram_ext10_matrix=p_ext10,
+                source_backend="af3",
             )
         return Run(order=order, source="af3", load_model=load_model, structure_files=structure_files)
 
@@ -194,12 +213,6 @@ class AF3Parser(BaseParser):
             candidates.append(base.with_name(base.name + ".xz"))
             candidates.append(base.with_name(base.name + ".gz"))
 
-        # Wildcard fallback within the model dir. Exclude summary_confidences.json
-        # from a "confidences" search: it ends in "_confidences.json" but only
-        # carries coarse per-chain-pair PAE, not the full token x token matrix.
-        # Match the summary file by suffix so both "summary_confidences.json" and
-        # the job-prefixed "<job>_summary_confidences.json" (official AF3 layout)
-        # are excluded.
         def _is_summary(name: str) -> bool:
             base = name
             for ext in (".xz", ".gz"):
@@ -215,6 +228,74 @@ class AF3Parser(BaseParser):
                     candidates.append(hit)
 
         return cls._first_existing(candidates) or candidates[0]
+
+    @classmethod
+    def _load_optional_distogram_af3(
+        cls,
+        d: Path,
+        model: str,
+        job_prefix: str | None,
+        is_best_model: bool,
+        residue_tokens: _ResidueTokens,
+    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        """Load optional AF3 64-bin distogram .npz if saved alongside confidences."""
+        missing = (None, None, None, None)
+        model_dir = d / model
+        this_model = re.compile(rf"{re.escape(model)}(?!\d)")
+        candidates: list[Path] = [model_dir / "distogram.npz"]
+        if job_prefix:
+            candidates.append(model_dir / f"{job_prefix}_{model}_distogram.npz")
+            if is_best_model:
+                candidates.append(d / f"{job_prefix}_distogram.npz")
+        if is_best_model:
+            candidates.append(d / "ranked_0_distogram.npz")
+            candidates.append(d / "distogram.npz")
+        if model_dir.is_dir():
+            candidates.extend(sorted(model_dir.glob("*distogram*.npz")))
+        candidates.extend(sorted(p for p in d.glob("*distogram*.npz") if this_model.search(p.name)))
+        seed_prefix = model.split("_sample-")[0] if "_sample-" in model else None
+        if seed_prefix:
+            seed_dir = d / f"{seed_prefix}_distogram"
+            if job_prefix:
+                candidates.append(seed_dir / f"{job_prefix}_{seed_prefix}_distogram.npz")
+                candidates.append(d / f"{job_prefix}_{seed_prefix}_distogram.npz")
+            if seed_dir.is_dir():
+                candidates.extend(sorted(seed_dir.glob("*.npz")))
+            this_seed = re.compile(rf"{re.escape(seed_prefix)}(?!\d)")
+            candidates.extend(sorted(p for p in d.glob("*distogram*.npz") if this_seed.search(p.name)))
+        elif is_best_model:
+            seed_dirs = sorted(p for p in d.glob("seed-*_distogram") if p.is_dir())
+            if len(seed_dirs) == 1:
+                candidates.extend(sorted(seed_dirs[0].glob("*.npz")))
+
+        npz_path = cls._first_existing(candidates)
+        if npz_path is None:
+            return missing
+
+        try:
+            with np.load(npz_path) as z:
+                key = "distogram" if "distogram" in z else (z.files[0] if z.files else None)
+                if key is None:
+                    return missing
+                raw_logits = np.asarray(z[key])
+                edges = np.asarray(z["bin_edges"], dtype=float) if "bin_edges" in z else None
+        except Exception as exc:
+            logger.warning("could not read optional AF3 distogram %s: %s", npz_path, exc)
+            return missing
+
+        aligned = residue_tokens.select_3d(raw_logits)
+        if aligned is None:
+            logger.warning(
+                "AF3 distogram %s shape %s cannot align to %d scored residues; skipping multi-shell distogram.",
+                npz_path, raw_logits.shape, residue_tokens.residue_count,
+            )
+            return missing
+
+        try:
+            return distogram_shells_from_logits(aligned, edges)
+        except Exception as exc:
+            logger.warning("could not decode AF3 distogram %s: %s", npz_path, exc)
+            return missing
 
     @classmethod
     def _guess_af3_struct(

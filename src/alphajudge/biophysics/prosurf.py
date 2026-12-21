@@ -10,6 +10,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .connolly import get_radius
+from .sc import crop_residues_to_interface_shell
 from .pisa_molref import PISA_STANDARD_AA_RADII
 
 PISA_PROBE_RADIUS = 1.4  # Angstrom, default solvent probe in pisa_prosurf.cpp
@@ -158,6 +159,9 @@ def _pisa_interface_result(
     """
     residues1 = tuple(residues1)
     residues2 = tuple(residues2)
+    if len(residues1) + len(residues2) > 200:
+        c1, c2 = crop_residues_to_interface_shell(residues1, residues2, cutoff=25.0)
+        residues1, residues2 = tuple(c1), tuple(c2)
     key = _interface_cache_key(residues1, residues2, probe_radius, code_no)
     cached = _PISA_INTERFACE_CACHE.get(key)
     if cached is not None:

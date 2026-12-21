@@ -17,9 +17,13 @@ import tempfile
 
 from .parsers import ParseOptions
 
-SCHEMA_VERSION = 2
-_INPUT_SUFFIXES = (".json", ".json.gz", ".json.xz", ".pkl", ".pkl.gz", ".pkl.xz",
-                   ".npz", ".cif", ".pdb")
+SCHEMA_VERSION = 3
+_INPUT_SUFFIXES = (
+    ".json", ".json.gz", ".json.xz",
+    ".pkl", ".pkl.gz", ".pkl.xz",
+    ".npz", ".cif", ".pdb",
+    ".a3m", ".a3m.gz", ".a3m.xz",
+)
 
 
 @dataclass(frozen=True)
@@ -31,14 +35,25 @@ class ScoringSettings:
     skip_biophysical_scores: bool = False
     metascore_prior: float = 0.01
     parser_options: ParseOptions | None = None
+    sc_backend: str = "scasa"
+    msa_dirs: tuple[str, ...] = ()
+    rate4site_bin: str = ""
+    foldseek_pdb_db: str = ""
+    voroif_enabled: bool = False
 
     def __post_init__(self) -> None:
         import math
-        if not (isinstance(self.metascore_prior, (int, float))
-                and not isinstance(self.metascore_prior, bool)
-                and math.isfinite(self.metascore_prior)
-                and 0.0 < self.metascore_prior < 1.0):
-            raise ValueError(f"metascore_prior must lie strictly in (0, 1), got {self.metascore_prior!r}")
+        if not (
+            isinstance(self.metascore_prior, (int, float))
+            and not isinstance(self.metascore_prior, bool)
+            and math.isfinite(self.metascore_prior)
+            and 0.0 < self.metascore_prior < 1.0
+        ):
+            raise ValueError(
+                f"metascore_prior must lie strictly in (0, 1), got {self.metascore_prior!r}"
+            )
+        if self.sc_backend not in {"scasa", "ccp4"}:
+            raise ValueError(f"sc_backend must be 'scasa' or 'ccp4', got {self.sc_backend!r}")
 
 
 def file_digest(path: Path) -> str:
@@ -62,8 +77,12 @@ def file_fingerprint(path: Path) -> dict[str, int]:
     another st_dev for the same file on each cluster node.
     """
     stat = path.stat()
-    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns,
-            "inode": stat.st_ino}
+    return {
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "ctime_ns": stat.st_ctime_ns,
+        "inode": stat.st_ino,
+    }
 
 
 def software_identity() -> dict:
@@ -74,15 +93,29 @@ def software_identity() -> dict:
             dependencies[package] = version(package)
         except PackageNotFoundError:
             dependencies[package] = "uninstalled"
+    tracked_files = [
+        p
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+        and (
+            p.suffix in {".py", ".json"}
+            or p.name.endswith(".json.gz")
+        )
+    ]
     return {
-        "python": platform.python_version(), "packages": dependencies,
-        "source": {str(p.relative_to(root)): file_digest(p) for p in sorted(root.rglob("*.py"))},
+        "python": platform.python_version(),
+        "packages": dependencies,
+        "source": {str(p.relative_to(root)): file_digest(p) for p in tracked_files},
     }
 
 
-def request_identity(directory: Path, csv_path: Path, *,
-                     settings: ScoringSettings = ScoringSettings(),
-                     cache_validation: str = "stat") -> dict:
+def request_identity(
+    directory: Path,
+    csv_path: Path,
+    *,
+    settings: ScoringSettings = ScoringSettings(),
+    cache_validation: str = "stat",
+) -> dict:
     if cache_validation not in {"stat", "content"}:
         raise ValueError("cache_validation must be 'stat' or 'content'")
     inputs = {}
@@ -93,18 +126,28 @@ def request_identity(directory: Path, csv_path: Path, *,
             inputs[str(path.relative_to(directory))] = (
                 file_digest(path) if cache_validation == "content" else file_fingerprint(path)
             )
-    return {"schema": SCHEMA_VERSION, "directory": str(directory.resolve()),
-            "cache_validation": cache_validation,
-            "settings": asdict(settings), "inputs": inputs,
-            "software": software_identity()}
+    return {
+        "schema": SCHEMA_VERSION,
+        "directory": str(directory.resolve()),
+        "cache_validation": cache_validation,
+        "settings": json.loads(json.dumps(asdict(settings))),
+        "inputs": inputs,
+        "software": software_identity(),
+    }
 
 
 @contextmanager
 def atomic_text(path: Path):
     """Publish a complete file with a same-directory atomic rename."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", newline="", dir=path.parent,
-                                     prefix=f".{path.name}.", suffix=".tmp", delete=False) as handle:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        newline="",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as handle:
         temporary = Path(handle.name)
         try:
             yield handle
@@ -114,12 +157,26 @@ def atomic_text(path: Path):
             temporary.unlink(missing_ok=True)
 
 
-def write_manifest(csv_path: Path, request: dict, *, csv_sha256: str, complete: bool,
-                   backend: str, models: list[str], structure_files: dict[str, str],
-                   pae_pngs: dict | None = None) -> None:
-    manifest = {"request": request, "complete": complete,
-                "csv_sha256": csv_sha256, "backend": backend,
-                "models": models, "structure_files": structure_files, "pae_pngs": pae_pngs or {}}
+def write_manifest(
+    csv_path: Path,
+    request: dict,
+    *,
+    csv_sha256: str,
+    complete: bool,
+    backend: str,
+    models: list[str],
+    structure_files: dict[str, str],
+    pae_pngs: dict | None = None,
+) -> None:
+    manifest = {
+        "request": request,
+        "complete": complete,
+        "csv_sha256": csv_sha256,
+        "backend": backend,
+        "models": models,
+        "structure_files": structure_files,
+        "pae_pngs": pae_pngs or {},
+    }
     _write_manifest_data(csv_path, manifest)
 
 
@@ -144,7 +201,10 @@ def update_pae_pngs(csv_path: Path, request: dict, pngs: dict) -> None:
 def matches(csv_path: Path, request: dict) -> bool:
     try:
         manifest = read_manifest(csv_path)
-        return (manifest.get("complete") is True and manifest.get("request") == request
-                and manifest.get("csv_sha256") == file_digest(csv_path))
+        return (
+            manifest.get("complete") is True
+            and manifest.get("request") == request
+            and manifest.get("csv_sha256") == file_digest(csv_path)
+        )
     except (OSError, ValueError, AttributeError):
         return False

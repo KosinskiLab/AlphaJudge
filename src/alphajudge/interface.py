@@ -22,7 +22,11 @@ from .confident_contacts import (
     confident_contact_count,
     interactome3d_contact_pairs,
 )
-from .contact_probs import summarize_contact_prob_block
+from .contact_probs import (
+    compute_actifptm_pgated,
+    summarize_contact_prob_block,
+    summarize_typed_distogram_block,
+)
 from .geometry import (
     CHARGED_RES,
     HYDROPHOBIC_RES,
@@ -282,6 +286,41 @@ class Interface:
     @property
     def expected_contacts(self) -> float:
         return self.contact_probability_scores[2]
+
+    @cached_property
+    def actifptm_pgated(self) -> float:
+        """Distogram-gated expected-PAE Actual Interface pTM (Varga et al. 2025)."""
+        return compute_actifptm_pgated(self._pae, self._contact_prob, self._idx1, self._idx2)
+
+    @cached_property
+    def typed_distogram_scores(self) -> tuple[float, float]:
+        """Return ``(bayesian_prior_cp, naive_bayes_top10_cp)``."""
+        conf = self.c.conf
+        backend = conf.source_backend
+        if not backend and conf.contact_prob_source:
+            if conf.contact_prob_source.startswith("af2"):
+                backend = "af2"
+            elif conf.contact_prob_source.startswith("af3"):
+                backend = "af3"
+        return summarize_typed_distogram_block(
+            self._contact_prob,
+            self._idx1,
+            self._idx2,
+            self.chain1,
+            self.chain2,
+            p_tight_matrix=conf.distogram_tight_matrix,
+            p_med_matrix=conf.distogram_med_matrix,
+            p_ext10_matrix=conf.distogram_ext10_matrix,
+            backend=backend,
+        )
+
+    @property
+    def bayesian_prior_cp(self) -> float:
+        return self.typed_distogram_scores[0]
+
+    @property
+    def naive_bayes_top10_cp(self) -> float:
+        return self.typed_distogram_scores[1]
 
     @property
     def polar(self) -> float:

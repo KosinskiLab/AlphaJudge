@@ -9,9 +9,11 @@ from ..confidence import Confidence, validate_pae
 from ..contact_probs import (
     AF2_DISTOGRAM_CONTACT_CUTOFF,
     contact_probs_from_distogram,
+    distogram_shells_from_logits,
 )
 
 logger = logging.getLogger(__name__)
+
 
 class AF2Parser(BaseParser):
     name = "af2"
@@ -55,10 +57,13 @@ class AF2Parser(BaseParser):
                 raise ValueError(f"{pae_source}: invalid PAE matrix: {exc}") from exc
             validate_pae(pae, len(rim), source=pae_source)
             max_pae = float(np.max(pae)) if pae.size else float("nan")
-            contact_probs = self._contact_probs_from_result(result, result_path, pae.shape)
+            contact_probs, p_tight, p_med, p_ext10 = self._distogram_shells_from_result(
+                result, result_path, pae.shape
+            )
 
             # AF2 rankings
             is_multimer = "iptm+ptm" in rj or "iptm" in rj or "iptm" in result
+
             def score(name):
                 value = self._safe_float(rj.get(name, {}).get(model))
                 return value if value is not None else self._safe_float(result.get(name))
@@ -87,6 +92,10 @@ class AF2Parser(BaseParser):
                     if contact_probs is not None
                     else None
                 ),
+                distogram_tight_matrix=p_tight,
+                distogram_med_matrix=p_med,
+                distogram_ext10_matrix=p_ext10,
+                source_backend="af2",
             )
         return Run(order=order, source="af2", load_model=load_model, structure_files=structure_files)
 
@@ -116,11 +125,12 @@ class AF2Parser(BaseParser):
         return result_pkl, payload
 
     @classmethod
-    def _contact_probs_from_result(
+    def _distogram_shells_from_result(
         cls, payload: dict, result_pkl: Path | None, expected_shape: tuple[int, int]
-    ) -> np.ndarray | None:
+    ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+        missing = (None, None, None, None)
         if result_pkl is None or not payload:
-            return None
+            return missing
         distogram = payload.get("distogram")
         if not isinstance(distogram, dict):
             if not cls._warned_missing_distogram:
@@ -136,30 +146,56 @@ class AF2Parser(BaseParser):
                     "AF2 result pickle %s has no distogram; contact scores unavailable.",
                     result_pkl,
                 )
-            return None
+            return missing
         logits = distogram.get("logits")
         bin_edges = distogram.get("bin_edges")
         if logits is None or bin_edges is None:
-            return None
+            return missing
 
         try:
-            contact_probs = contact_probs_from_distogram(
+            contact_probs, p_tight, p_med, p_ext10 = distogram_shells_from_logits(
                 np.asarray(logits),
                 np.asarray(bin_edges),
-                AF2_DISTOGRAM_CONTACT_CUTOFF,
+                contact_cutoff=AF2_DISTOGRAM_CONTACT_CUTOFF,
             )
         except Exception as e:
             logger.warning(f"could not derive AF2 contact probabilities from {result_pkl}: {e}")
-            return None
+            return missing
 
         if contact_probs.shape != expected_shape:
             logger.warning(
                 f"AF2 contact probability shape {contact_probs.shape} != expected "
                 f"{expected_shape}; skipping contact probabilities."
             )
-            return None
+            return missing
 
-        return contact_probs
+        return contact_probs, p_tight, p_med, p_ext10
+
+    @classmethod
+    def _contact_probs_from_result(
+        cls, payload: dict, result_pkl: Path | None, expected_shape: tuple[int, int]
+    ) -> np.ndarray | None:
+        cp, _, _, _ = cls._distogram_shells_from_result(payload, result_pkl, expected_shape)
+        if cp is not None:
+            return cp
+        if result_pkl is None or not payload:
+            return None
+        distogram = payload.get("distogram")
+        if not isinstance(distogram, dict):
+            return None
+        logits = distogram.get("logits")
+        bin_edges = distogram.get("bin_edges")
+        if logits is None or bin_edges is None:
+            return None
+        try:
+            out = contact_probs_from_distogram(
+                np.asarray(logits),
+                np.asarray(bin_edges),
+                AF2_DISTOGRAM_CONTACT_CUTOFF,
+            )
+        except Exception:
+            return None
+        return out if out.shape == expected_shape else None
 
     @classmethod
     def _find_result_pkl(cls, d: Path, model: str) -> Path | None:

@@ -85,6 +85,7 @@ class Boltz2Parser(BaseParser):
                 plddt_residue=plddt,
                 chain_pair_iptm=chain_pair_iptm,
                 chain_pair_iptm_chain_ids=chain_ids,
+                source_backend="boltz2",
             )
 
         return Run(order=order, source="boltz2", load_model=load_model,

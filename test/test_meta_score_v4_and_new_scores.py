@@ -1,0 +1,604 @@
+"""Unit and integration tests for MIT core v4 scores, 20 A crop, external hooks, and meta_score_v4."""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import json
+import math
+import os
+from pathlib import Path
+import pickle
+import stat
+import sys
+
+from Bio.PDB import Atom, Chain, Model, PDBIO, Residue, Structure
+import numpy as np
+import pytest
+
+from alphajudge import cli, meta_score_v4, runner
+from alphajudge.biophysics import (
+    buried_surface_area,
+    ccp4_shape_complementarity,
+    crop_residues_to_interface_shell,
+    discover_run_chain_msas,
+    hydrogen_bonds,
+    interface_solvation_energy,
+    score_interface_conservation,
+    shape_complementarity,
+    write_interface_cropped_pdb,
+)
+from alphajudge.complex import Complex
+from alphajudge.confidence import Confidence
+from alphajudge.contact_probs import (
+    AF_STANDARD_64_BIN_EDGES,
+    compute_actifptm_pgated,
+    contact_probs_from_distogram,
+    distogram_shells_from_logits,
+    summarize_typed_distogram_block,
+)
+from alphajudge.external_scores import (
+    parse_foldseek_multimer_hits_for_remote_cotm,
+    resolve_foldseek_db_prefix,
+)
+
+
+def _build_protein_dimer(
+    seq_a: str = "ARNDCEQGHILK",
+    seq_b: str = "DFPWTYVALKRE",
+    separation: float = 5.2,
+) -> Structure.Structure:
+    aa1_to_3 = {
+        "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
+        "E": "GLU", "Q": "GLN", "G": "GLY", "H": "HIS", "I": "ILE",
+        "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
+        "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
+    }
+    struct = Structure.Structure("dimer")
+    model = Model.Model(0)
+    struct.add(model)
+    serial = 1
+    for c_idx, (cid, seq) in enumerate((("A", seq_a), ("B", seq_b))):
+        ch = Chain.Chain(cid)
+        model.add(ch)
+        y_base = 0.0 if c_idx == 0 else separation
+        for r_i, aa1 in enumerate(seq, 1):
+            rname = aa1_to_3[aa1]
+            res = Residue.Residue((" ", r_i, " "), rname, " ")
+            ch.add(res)
+            x = 3.8 * r_i
+            z = 0.6 * ((r_i % 3) - 1)
+            atoms_spec = [("N", -0.5, 0.0, "N"), ("CA", 0.0, 0.0, "C"), ("C", 0.5, 0.0, "C"), ("O", 0.7, 0.4, "O")]
+            if rname != "GLY":
+                dy = 1.1 if c_idx == 0 else -1.1
+                atoms_spec.append(("CB", 0.1, dy, "C"))
+                atoms_spec.append(("CG", 0.2, 1.8 * np.sign(dy), "C"))
+            for aname, dx, dy_off, elem in atoms_spec:
+                res.add(
+                    Atom.Atom(
+                        aname,
+                        np.array([x + dx, y_base + dy_off, z], dtype=float),
+                        88.0,
+                        1.0,
+                        " ",
+                        aname,
+                        serial,
+                        element=elem,
+                    )
+                )
+                serial += 1
+    return struct
+
+
+def test_distogram_shells_and_actifptm_pgated_math() -> None:
+    rng = np.random.default_rng(7)
+    logits = rng.normal(size=(10, 10, 64)).astype(np.float32)
+    logits = 0.5 * (logits + logits.transpose(1, 0, 2))
+    # Give interchain pair (2, 7) strong <4.8 A distogram contact
+    logits[2, 7, :6] += 5.0
+    logits[7, 2, :6] += 5.0
+
+    cp_ref = contact_probs_from_distogram(logits, AF_STANDARD_64_BIN_EDGES, 8.0)
+    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits, AF_STANDARD_64_BIN_EDGES)
+
+    np.testing.assert_allclose(p_cp8, cp_ref, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(p_tight + p_med, p_cp8, rtol=1e-6, atol=1e-6)
+    assert np.all((p_ext10 >= 0.0) & (p_ext10 <= 1.0))
+
+    pae_good = np.full((10, 10), 2.0, dtype=float)
+    pae_bad = np.full((10, 10), 25.0, dtype=float)
+    idx1 = np.arange(0, 5)
+    idx2 = np.arange(5, 10)
+    s_good = compute_actifptm_pgated(pae_good, p_cp8, idx1, idx2)
+    s_bad = compute_actifptm_pgated(pae_bad, p_cp8, idx1, idx2)
+    assert 0.0 < s_bad < s_good <= 1.0
+    assert math.isnan(compute_actifptm_pgated(pae_good, None, idx1, idx2))
+
+
+def test_typed_bayesian_distogram_distinguishes_favorable_vs_repulsive_chemistry() -> None:
+    # Attractive salt-bridge/hydrophobic dimer vs repulsive like-charge dimer at identical <5 A distogram
+    fav_struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF")
+    rep_struct = _build_protein_dimer("DDDDDDDD", "EEEEEEEE")
+
+    logits = np.full((16, 16, 64), -3.0, dtype=np.float32)
+    logits[:8, 8:, :5] = 0.2   # moderate <4.8 A contact mass (unsaturated p_cp8 ~ 0.55)
+    logits[8:, :8, :5] = 0.2
+    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits)
+
+    idx1, idx2 = np.arange(8), np.arange(8, 16)
+    b_fav, nb_fav = summarize_typed_distogram_block(
+        p_cp8, idx1, idx2, list(fav_struct[0]["A"]), list(fav_struct[0]["B"]),
+        p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
+    )
+    b_rep, nb_rep = summarize_typed_distogram_block(
+        p_cp8, idx1, idx2, list(rep_struct[0]["A"]), list(rep_struct[0]["B"]),
+        p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
+    )
+    assert b_fav > b_rep + 0.10
+    assert math.isfinite(nb_fav) and math.isfinite(nb_rep)
+
+    # Seamless 2D <8 A fallback (when p_tight/p_med/p_ext10 are None, as in standard AF3 confidences.json)
+    b_fav_2d, nb_fav_2d = summarize_typed_distogram_block(
+        p_cp8, idx1, idx2, list(fav_struct[0]["A"]), list(fav_struct[0]["B"]), backend="af3",
+    )
+    b_rep_2d, _ = summarize_typed_distogram_block(
+        p_cp8, idx1, idx2, list(rep_struct[0]["A"]), list(rep_struct[0]["B"]), backend="af3",
+    )
+    assert b_fav_2d > b_rep_2d + 0.08
+    assert nb_fav_2d == pytest.approx(nb_fav)
+
+
+def test_pure_numpy_henikoff_jsd_and_optional_rate4site_mock(tmp_path: Path) -> None:
+    seq_a = "MKTAYIAKQRQISFVKSHFSRQLE"
+    seq_b = "GDEVKAAQKLLEFVKSHFSRQLED"
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.6)
+
+    # Build synthetic A3M MSAs where central contacting residues are conserved and termini vary
+    rng = np.random.default_rng(19)
+    alphabet = list("ACDEFGHIKLMNPQRSTVWY")
+
+    def _make_a3m(q: str) -> str:
+        lines = [f">query\n{q}\n"]
+        for k in range(40):
+            chars = list(q)
+            for pos in range(len(q)):
+                # Keep central positions 6..18 conserved, mutate flanks
+                if pos < 5 or pos > 19:
+                    chars[pos] = alphabet[int(rng.integers(0, 20))]
+                elif k % 7 == 0:
+                    chars[pos] = alphabet[int(rng.integers(0, 20))]
+            lines.append(f">hom_{k}\n{''.join(chars)}\n")
+        return "".join(lines)
+
+    run_dir = tmp_path / "af2_msa_run"
+    (run_dir / "msas/A").mkdir(parents=True)
+    (run_dir / "msas/B").mkdir(parents=True)
+    (run_dir / "msas/A/uniref90_hits.a3m").write_text(_make_a3m(seq_a))
+    (run_dir / "msas/B/uniref90_hits.a3m").write_text(_make_a3m(seq_b))
+
+    discovered = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]])
+    assert set(discovered) == {"A", "B"}
+
+    res_jsd = score_interface_conservation(
+        list(struct[0]["A"]), list(struct[0]["B"]),
+        discovered["A"], discovered["B"],
+        rate4site_mode="off",
+    )
+    assert math.isfinite(res_jsd.henikoff_jsd_score)
+    assert math.isnan(res_jsd.consurf_evo_score)
+    assert res_jsd.neff_min > 2.0
+
+    # Create a mock rate4site executable emitting conserved negative EB rates in the central core
+    mock_r4s = tmp_path / "rate4site"
+    mock_r4s.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "s_file = args[args.index('-s') + 1]\n"
+        "o_file = args[args.index('-o') + 1]\n"
+        "y_file = args[args.index('-y') + 1]\n"
+        "q = [ln.strip() for ln in open(s_file) if ln.strip() and not ln.startswith('>')][0]\n"
+        "with open(o_file, 'w') as fo, open(y_file, 'w') as fy:\n"
+        "    for i, ch in enumerate(q, 1):\n"
+        "        sc = -1.4 if 6 <= i <= 19 else 1.1\n"
+        "        or_v = 0.15 if 6 <= i <= 19 else 1.8\n"
+        "        fo.write(f'{i:4d} {ch} {sc:8.4f} [-1.8000, -1.0000] 0.3500 20/20\\n')\n"
+        "        fy.write(f'{i:4d} {ch} {or_v:8.4f} [0.0500, 0.3000] 0.1000 20/20\\n')\n"
+    )
+    mock_r4s.chmod(mock_r4s.stat().st_mode | stat.S_IEXEC)
+
+    res_r4s = score_interface_conservation(
+        list(struct[0]["A"]), list(struct[0]["B"]),
+        discovered["A"], discovered["B"],
+        rate4site_bin=mock_r4s,
+        rate4site_mode="on",
+    )
+    assert math.isfinite(res_r4s.consurf_evo_score)
+    assert res_r4s.henikoff_jsd_score == pytest.approx(res_jsd.henikoff_jsd_score)
+
+
+def test_20A_sc_crop_exact_parity_and_15000_atom_overflow_protection(tmp_path: Path) -> None:
+    # 1. Exact parity on multi-domain protein where domains extend >50 A away from interface
+    seq_long = "ARNDCEQGHILKMFPSTWYV" * 6  # 120 residues per chain along x-axis
+    struct = _build_protein_dimer(seq_long, seq_long, separation=5.0)
+    # Bend residues >25 of chain B far away in y so only residues 1..25 form the interface
+    for r_i, res in enumerate(struct[0]["B"], 1):
+        if r_i > 25:
+            shift = np.array([0.0, 45.0 + 0.5 * r_i, 0.0])
+            for atom in res:
+                atom.coord = atom.coord + shift
+
+    chA = list(struct[0]["A"])
+    chB = list(struct[0]["B"])
+    cropA, cropB = crop_residues_to_interface_shell(chA, chB, cutoff=20.0)
+    assert 0 < len(cropA) < len(chA)
+    assert 0 < len(cropB) < len(chB)
+
+    assert shape_complementarity(chA, chB, crop_cutoff=20.0) == pytest.approx(
+        shape_complementarity(chA, chB, crop_cutoff=0.0), abs=1e-12
+    )
+    assert buried_surface_area(cropA, cropB) == pytest.approx(buried_surface_area(chA, chB), abs=1e-6)
+    assert interface_solvation_energy(cropA, cropB) == pytest.approx(
+        interface_solvation_energy(chA, chB), abs=1e-6
+    )
+    assert hydrogen_bonds(cropA, cropB) == hydrogen_bonds(chA, chB)
+
+    # 2. >18,000-atom giant complex safeguard (<13,500 cropped atoms for Fortran CCP4 MAXATOM=15000)
+    giant = Structure.Structure("giant")
+    gmodel = Model.Model(0)
+    giant.add(gmodel)
+    serial = 1
+    for c_idx, cid in enumerate(("A", "B")):
+        ch = Chain.Chain(cid)
+        gmodel.add(ch)
+        for r_i in range(1, 1601):  # 1,600 x 6 = 9,600 heavy atoms/chain -> 19,200 total heavy atoms!
+            res = Residue.Residue((" ", r_i, " "), "ARG", " ")
+            ch.add(res)
+            # Only residues 1..40 sit at y=0 vs y=5 A; residues 41..1600 sit >35 A away
+            y = (0.0 if c_idx == 0 else 5.2) if r_i <= 40 else (0.0 if c_idx == 0 else 55.0 + 0.05 * r_i)
+            for k, aname in enumerate(("N", "CA", "C", "O", "CB", "CG")):
+                res.add(
+                    Atom.Atom(
+                        aname,
+                        np.array([3.8 * (r_i % 80) + 0.3 * k, y, 4.0 * (r_i // 80)], dtype=float),
+                        85.0, 1.0, " ", aname, serial, element=aname[0],
+                    )
+                )
+                serial += 1
+
+    total_input_atoms = sum(1 for c in gmodel for r in c for _ in r)
+    assert total_input_atoms > 19000
+
+    cropped_pdb = tmp_path / "giant_cropped.pdb"
+    n_a, n_b, n_atoms, used_r = write_interface_cropped_pdb(
+        list(gmodel["A"]), list(gmodel["B"]), cropped_pdb, cutoff=20.0, max_atoms=13500
+    )
+    assert n_a > 0 and n_b > 0
+    assert 0 < n_atoms <= 13500
+
+    # Mock CCP4 `sc` binary that crashes if given >=15,000 atoms (mirroring Fortran MAXATOM=15000)
+    mock_sc = tmp_path / "mock_ccp4_sc"
+    mock_sc.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "pdb_p = sys.argv[sys.argv.index('XYZIN') + 1]\n"
+        "n_at = sum(1 for ln in open(pdb_p) if ln.startswith('ATOM  '))\n"
+        "if n_at >= 15000:\n"
+        "    sys.stderr.write('SC: MAXATOM exceeded\\n')\n"
+        "    sys.exit(1)\n"
+        "print(' Shape complementarity statistic Sc =   0.642')\n"
+    )
+    mock_sc.chmod(mock_sc.stat().st_mode | stat.S_IEXEC)
+
+    sc_val = ccp4_shape_complementarity(list(gmodel["A"]), list(gmodel["B"]), sc_bin=mock_sc)
+    assert sc_val == pytest.approx(0.642)
+
+
+def test_foldseek_multimer_remote_cotm_parser_and_runner_hook(tmp_path: Path) -> None:
+    db_dir = tmp_path / "pdb_db"
+    db_dir.mkdir()
+    (db_dir / "pdb.dbtype").write_bytes(b"\x00")
+    assert resolve_foldseek_db_prefix(db_dir) == (db_dir / "pdb").resolve()
+    assert resolve_foldseek_db_prefix(db_dir / "pdb") == (db_dir / "pdb").resolve()
+
+    hits = tmp_path / "hits.tsv"
+    # 24-column format matching easy-multimersearch
+    # q000000: remote hit (fident 0.18, 0.21 <= 0.25) with strong 2nd-chain co_tm
+    # q000001: sequence homolog only (fident 0.82 > 0.25) -> filtered out -> 0.0
+    row_a_rem = ["q000000_A", "1abc_A", "0.18", "120", "1e-12", "180", "0.75", "0.72", "0.74", "0.70", "0.71", "1", "0.8", "0.9", "0.9", "140", "145", "0.98", "1.8", "22", "1", "120", "1", "120"]
+    row_b_rem = ["q000000_B", "1abc_B", "0.21", "110", "1e-10", "150", "0.70", "0.68", "0.70", "0.70", "0.71", "1", "0.8", "0.9", "0.9", "130", "135", "0.96", "2.0", "23", "1", "110", "1", "110"]
+    row_a_hom = ["q000001_A", "9xyz_A", "0.82", "140", "1e-40", "400", "0.95", "0.94", "0.95", "0.92", "0.93", "2", "0.9", "0.98", "0.98", "145", "145", "1.0", "0.8", "115", "1", "140", "1", "140"]
+    row_b_hom = ["q000001_B", "9xyz_B", "0.79", "130", "1e-35", "380", "0.93", "0.92", "0.93", "0.92", "0.93", "2", "0.9", "0.98", "0.98", "135", "135", "1.0", "0.9", "103", "1", "130", "1", "130"]
+    hits.write_text("\n".join("\t".join(r) for r in (row_a_rem, row_b_rem, row_a_hom, row_b_hom)) + "\n")
+
+    parsed = parse_foldseek_multimer_hits_for_remote_cotm(hits, ["q000000", "q000001"])
+    assert parsed["q000000"] > 1.5
+    assert parsed["q000001"] == 0.0
+
+    # End-to-end runner test with a mock foldseek binary + AF2 run with 64-bin distogram pickle
+    run_dir = tmp_path / "af2_full_v4"
+    run_dir.mkdir()
+    model_name = "model_1_multimer_v3_pred_0"
+    struct = _build_protein_dimer("ARNDCEQGHILK", "DFPWTYVALKRE", separation=5.0)
+    writer = PDBIO()
+    writer.set_structure(struct)
+    writer.save(str(run_dir / f"relaxed_{model_name}.pdb"))
+    (run_dir / "ranking_debug.json").write_text(
+        json.dumps({"order": [model_name], "iptm+ptm": {model_name: 0.81}, "iptm": {model_name: 0.83}, "ptm": {model_name: 0.73}})
+    )
+    n_res = 24
+    pae = np.full((n_res, n_res), 0.3, dtype=np.float32)
+    logits = np.full((n_res, n_res, 64), -3.0, dtype=np.float32)
+    logits[:12, 12:, :8] = 2.5
+    logits[12:, :12, :8] = 2.5
+    with gzip.open(run_dir / f"result_{model_name}.pkl.gz", "wb") as fh:
+        pickle.dump(
+            {
+                "predicted_aligned_error": pae,
+                "distogram": {"logits": logits, "bin_edges": AF_STANDARD_64_BIN_EDGES},
+                "iptm": 0.83,
+                "ptm": 0.73,
+            },
+            fh,
+        )
+
+    mock_fs = tmp_path / "foldseek"
+    mock_fs.write_text(
+        f"#!{sys.executable}\n"
+        "import pathlib, sys\n"
+        "qdir = pathlib.Path(sys.argv[2])\n"
+        "hits_out = pathlib.Path(sys.argv[4])\n"
+        "lines = []\n"
+        "for p in sorted(qdir.glob('*.pdb')):\n"
+        "    q = p.stem\n"
+        "    lines.append('\\t'.join([f'{q}_A','1abc_A','0.15','12','1e-6','95','0.7','0.65','0.7','0.68','0.68','1','0.8','0.9','0.9','12','12','0.95','1.5','2','1','12','1','12']))\n"
+        "    lines.append('\\t'.join([f'{q}_B','1abc_B','0.19','12','1e-6','90','0.7','0.64','0.7','0.68','0.68','1','0.8','0.9','0.9','12','12','0.94','1.6','2','1','12','1','12']))\n"
+        "hits_out.write_text('\\n'.join(lines) + '\\n')\n"
+    )
+    mock_fs.chmod(mock_fs.stat().st_mode | stat.S_IEXEC)
+
+    out_csv = runner.process(
+        str(run_dir), 8.0, 100.0, "best",
+        skip_pae_png=True,
+        foldseek_pdb_db=db_dir,
+        foldseek_bin=mock_fs,
+    )
+    rows = list(csv.DictReader(out_csv.open()))
+    assert len(rows) == 1
+    r = rows[0]
+    assert float(r["interface_actifptm_pgated"]) > 0.5
+    assert float(r["interface_bayesian_prior_cp"]) > 0.5
+    assert float(r["interface_naive_bayes_top10_cp"]) > 0.5
+    assert float(r["interface_foldseek_remote_cotm"]) > 0.5
+    assert 0.0 < float(r["interface_meta_score_v4"]) <= 1.0
+    assert 0.0 < float(r["interface_meta_posterior_v4"]) < 1.0
+    assert 0.0 < float(r["interface_meta_score_v4_gbdt"]) < 1.0
+
+
+def test_meta_score_v4_mit_clean_regimes_and_gbdt_monotonicity() -> None:
+    assert meta_score_v4._PARAMS["goap_included"] is False
+    assert "goap_r6_cnorm" not in meta_score_v4.FEATURE_DIRECTIONS
+
+    sample = {
+        "backend": "af3",
+        "contact_thresh": 8.0,
+        "pae_filter": 100.0,
+        "ipsae_pae_cutoff": 10.0,
+        "interface_LIS": 0.42,
+        "interface_ipSAE": 0.58,
+        "interface_pDockQ2": 0.28,
+        "iptm": 0.72,
+        "confidence_score": 0.76,
+        "average_interface_pae": 6.5,
+        "pDockQ/mpDockQ": 0.52,
+        "interface_sc": 0.61,
+        "interface_hb": 11.0,
+        "interface_solv_en": -16.0,
+        "interface_contact_prob_top10_mean": 0.84,
+        "interface_actifptm_pgated": 0.74,
+        "interface_bayesian_prior_cp": 0.86,
+        "interface_naive_bayes_top10_cp": 0.85,
+        "interface_henikoff_jsd_score": 0.32,
+        "interface_neff_min": 85.0,
+    }
+
+    assert meta_score_v4.select_regime(sample) == "with_cp"
+    s_f = meta_score_v4.interface_meta_score(sample)
+    s_g = meta_score_v4.interface_meta_score_gbdt(sample)
+    p01 = meta_score_v4.interface_meta_posterior(sample, prior=0.01)
+    p50 = meta_score_v4.interface_meta_posterior(sample, prior=0.50)
+    assert 0.0 < s_f <= 1.0
+    assert 0.0 < s_g < 1.0
+    assert 0.0 < p01 < p50 < 1.0
+
+    # Monotonicity across every active feature for BOTH Fisher LR and static-JSON Monotonic GBDT
+    for feat in (
+        "interface_contact_prob_top10_mean",
+        "interface_ipSAE",
+        "average_interface_pae",
+        "interface_sc",
+        "interface_solv_en",
+        "interface_actifptm_pgated",
+        "interface_naive_bayes_top10_cp",
+        "interface_henikoff_jsd_score",
+    ):
+        direction = meta_score_v4.FEATURE_DIRECTIONS[feat]
+        r_lo = dict(sample)
+        r_hi = dict(sample)
+        v0 = float(sample[feat])
+        delta = max(0.25, 0.20 * abs(v0))
+        r_lo[feat] = v0 - delta * direction
+        r_hi[feat] = v0 + delta * direction
+        assert meta_score_v4.interface_meta_score(r_lo) <= meta_score_v4.interface_meta_score(r_hi) + 1e-12
+        assert meta_score_v4.interface_meta_score_gbdt(r_lo) <= meta_score_v4.interface_meta_score_gbdt(r_hi) + 1e-12
+
+    # without_cp regime (Boltz-2 / ColabFold)
+    nocp = {k: v for k, v in sample.items() if k not in meta_score_v4.DISTOGRAM_COLS}
+    nocp["backend"] = "boltz2"
+    assert meta_score_v4.select_regime(nocp) == "without_cp"
+    assert 0.0 < meta_score_v4.interface_meta_score(nocp) <= 1.0
+    assert 0.0 < meta_score_v4.interface_meta_score_gbdt(nocp) < 1.0
+
+    # coord_only regime
+    coord = {
+        "backend": "af3",
+        "contact_thresh": 8.0,
+        "pae_filter": 100.0,
+        "ipsae_pae_cutoff": 10.0,
+        "interface_sc": 0.64,
+        "interface_hb": 10.0,
+        "interface_solv_en": -18.0,
+        "interface_henikoff_jsd_score": 0.35,
+        "interface_neff_min": 90.0,
+    }
+    assert meta_score_v4.select_regime(coord) == "coord_only"
+    assert 0.0 < meta_score_v4.interface_meta_score(coord) <= 1.0
+    assert 0.0 < meta_score_v4.interface_meta_score_gbdt(coord) < 1.0
+
+
+def test_new_cli_flags_forward_cleanly(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(cli, "process_many", lambda *a, **kw: calls.append(kw))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "alphajudge",
+            "run_dir",
+            "--no-report",
+            "--foldseek-pdb-db",
+            "/tmp/fake_pdb_db",
+            "--with-voroif",
+            "--msa-dir",
+            "/tmp/msas",
+            "--rate4site-mode",
+            "off",
+            "--sc-backend",
+            "ccp4",
+        ],
+    )
+    cli.main()
+    assert len(calls) == 1
+    assert calls[0]["foldseek_pdb_db"] == "/tmp/fake_pdb_db"
+    assert calls[0]["voroif_mode"] == "on"
+    assert calls[0]["msa_dirs"] == ["/tmp/msas"]
+    assert calls[0]["rate4site_mode"] == "off"
+    assert calls[0]["sc_backend"] == "ccp4"
+
+
+def test_af3_seed_distogram_directory_discovery(tmp_path: Path) -> None:
+    from Bio.PDB.mmcifio import MMCIFIO
+    from alphajudge.parsers.af3 import AF3Parser
+
+    run_dir = tmp_path / "af3_seed_disto"
+    sample_dir = run_dir / "seed-42_sample-3"
+    disto_dir = run_dir / "seed-42_distogram"
+    sample_dir.mkdir(parents=True)
+    disto_dir.mkdir(parents=True)
+
+    struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF", separation=4.8)
+    io = MMCIFIO()
+    io.set_structure(struct)
+    io.save(str(sample_dir / "model.cif"))
+
+    (run_dir / "ranking_scores.csv").write_text("seed,sample,ranking_score\n42,3,0.91\n")
+    (sample_dir / "summary_confidences.json").write_text(
+        json.dumps({"iptm": 0.88, "ptm": 0.84, "ranking_score": 0.91, "fraction_disordered": 0.0, "has_clash": 0.0})
+    )
+    n_tok = 16
+    tc = ["A"] * 8 + ["B"] * 8
+    tr = list(range(1, 9)) + list(range(1, 9))
+    pae = np.full((n_tok, n_tok), 0.8, dtype=float).tolist()
+    cp = np.full((n_tok, n_tok), 0.1, dtype=float)
+    cp[:8, 8:] = 0.7
+    cp[8:, :8] = 0.7
+    (sample_dir / "confidences.json").write_text(
+        json.dumps({
+            "token_chain_ids": tc,
+            "token_res_ids": tr,
+            "pae": pae,
+            "contact_probs": cp.tolist(),
+            "atom_plddts": [88.0] * 120,
+        })
+    )
+
+    logits = np.full((n_tok, n_tok, 64), -3.0, dtype=np.float16)
+    logits[:8, 8:, :6] = 1.5
+    logits[8:, :8, :6] = 1.5
+    np.savez(disto_dir / "pair_seed-42_distogram.npz", distogram=logits)
+
+    run = AF3Parser().parse_run(run_dir)
+    assert run.order == ["seed-42_sample-3"]
+    _parsed_struct, conf = run.load_model("seed-42_sample-3")
+    assert conf.distogram_tight_matrix is not None
+    assert conf.distogram_med_matrix is not None
+    assert conf.distogram_ext10_matrix is not None
+    assert conf.source_backend == "af3"
+
+
+class _FakeAlphaPulldownMonomericObject:
+    def __init__(self, seq: str, msa: np.ndarray) -> None:
+        self.sequence = seq
+        self.feature_dict = {"sequence": np.array([seq.encode("ascii")]), "msa": msa}
+
+
+def test_alphapulldown_monomeric_object_pkl_xz_and_token_lookup(tmp_path: Path) -> None:
+    import lzma
+    from alphajudge.biophysics.conservation import discover_run_chain_msas
+
+    seq_a = "MPVEEPLATLSSIPDSSADQAPPL"
+    seq_b = "GDEVKAAQKLLEFVKSHFSRQLED"
+    struct = _build_protein_dimer(seq_a, seq_b, separation=4.8)
+
+    hh_order = {c: i for i, c in enumerate("ACDEFGHIKLMNPQRSTVWYX-")}
+
+    def _encode_msa(seq: str) -> np.ndarray:
+        row0 = np.array([hh_order[c] for c in seq], dtype=np.int32)
+        rows = [row0]
+        for k in range(25):
+            r = row0.copy()
+            r[k % len(seq)] = (r[k % len(seq)] + 1) % 20
+            rows.append(r)
+        return np.stack(rows, axis=0)
+
+    campaign = tmp_path / "ap_campaign"
+    feat_dir = campaign / "features"
+    run_dir = campaign / "predictions" / "P32367+Q12308"
+    feat_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True)
+
+    # Populate >80 decoy alphabetically-earlier feature files to prove O(1) token lookup works
+    for idx in range(80):
+        (feat_dir / f"A00{idx:03d}.pkl.xz").write_bytes(b"not_a_valid_pickle")
+
+    with lzma.open(feat_dir / "P32367.pkl.xz", "wb") as fh:
+        pickle.dump(_FakeAlphaPulldownMonomericObject(seq_a, _encode_msa(seq_a)), fh)
+    with lzma.open(feat_dir / "Q12308.pkl.xz", "wb") as fh:
+        pickle.dump(_FakeAlphaPulldownMonomericObject(seq_b, _encode_msa(seq_b)), fh)
+
+    # Should auto-discover sibling ../../features/{P32367,Q12308}.pkl.xz even without explicit msa_dirs!
+    found = discover_run_chain_msas(run_dir, [struct[0]["A"], struct[0]["B"]])
+    assert set(found.keys()) == {"A", "B"}
+    assert found["A"][0][0][1] == seq_a
+    assert found["B"][0][0][1] == seq_b
+
+
+def test_af3_rounded_zero_contact_probs_with_nonzero_distogram_shells_no_overflow() -> None:
+    import warnings
+    struct = _build_protein_dimer("RRRRLLLL", "DDDDFFFF")
+    logits = np.full((16, 16, 64), -4.5, dtype=np.float32)
+    logits[:2, 8:10, :5] = 0.5  # strong focal contact
+    logits[8:10, :2, :5] = 0.5
+    p_cp8, p_tight, p_med, p_ext10 = distogram_shells_from_logits(logits)
+    # Simulate AF3 confidences.json 2-decimal rounding where 0.004 becomes 0.00
+    p_cp8_rounded = np.round(p_cp8, 2)
+    idx1, idx2 = np.arange(8), np.arange(8, 16)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        b_score, nb_score = summarize_typed_distogram_block(
+            p_cp8_rounded, idx1, idx2, list(struct[0]["A"]), list(struct[0]["B"]),
+            p_tight_matrix=p_tight, p_med_matrix=p_med, p_ext10_matrix=p_ext10, backend="af3",
+        )
+    assert not any("overflow" in str(w.message).lower() or "invalid" in str(w.message).lower() for w in caught)
+    assert 0.05 < b_score < 0.95
+    assert 0.05 < nb_score < 0.95
