@@ -602,3 +602,152 @@ def test_af3_rounded_zero_contact_probs_with_nonzero_distogram_shells_no_overflo
     assert not any("overflow" in str(w.message).lower() or "invalid" in str(w.message).lower() for w in caught)
     assert 0.05 < b_score < 0.95
     assert 0.05 < nb_score < 0.95
+@pytest.mark.parametrize("cache_validation", ["stat", "content"])
+def test_cache_fingerprints_external_msa_dir_and_sibling_features(
+    tmp_path: Path, cache_validation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from alphajudge import cache
+
+    campaign = tmp_path / "ap_campaign"
+    feat_dir = campaign / "features"
+    run_dir = campaign / "predictions" / "P32367+Q12308"
+    ext_msa_dir = tmp_path / "external_msas"
+    feat_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True)
+    ext_msa_dir.mkdir(parents=True)
+
+    # Minimal run file + unrelated sibling feature decoys + matching sibling feature + external A3M
+    (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
+    for idx in range(5):
+        (feat_dir / f"A00{idx:03d}.pkl.xz").write_bytes(b"decoy")
+    sibling_feat = feat_dir / "P32367.pkl.xz"
+    sibling_feat.write_bytes(b"PAYLOAD_AAAA")
+    ext_a3m = ext_msa_dir / "chainA.a3m"
+    ext_a3m.write_text(">q\nAAAA\n>h1\nAAAB\n")
+
+    csv_path = run_dir / "interfaces.csv"
+    settings_with_ext = cache.ScoringSettings(msa_dirs=(str(ext_msa_dir.resolve()),))
+
+    # In stat mode, external MSA payloads must not be hashed by file_digest
+    if cache_validation == "stat":
+        orig_digest = cache.file_digest
+        def guarded_digest(p: Path) -> str:
+            assert p.resolve() not in {ext_a3m.resolve(), sibling_feat.resolve()}
+            return orig_digest(p)
+        monkeypatch.setattr(cache, "file_digest", guarded_digest)
+
+    req_before = cache.request_identity(
+        run_dir, csv_path, settings=settings_with_ext, cache_validation=cache_validation
+    )
+    assert str(ext_a3m.resolve()) in req_before["external_inputs"]
+    assert str(sibling_feat.resolve()) in req_before["external_inputs"]
+    assert str((feat_dir / "A00000.pkl.xz").resolve()) not in req_before["external_inputs"]
+
+    # 1. Modify external --msa-dir file in place (same byte size; preserved mtime in content mode)
+    st_a3m = ext_a3m.stat()
+    ext_a3m.write_text(">q\nAAAA\n>h1\nAAAC\n")
+    new_mtime = st_a3m.st_mtime_ns if cache_validation == "content" else st_a3m.st_mtime_ns + 2_000_000_000
+    os.utime(ext_a3m, ns=(st_a3m.st_atime_ns, new_mtime))
+    assert ext_a3m.stat().st_size == st_a3m.st_size
+    req_after_a3m = cache.request_identity(
+        run_dir, csv_path, settings=settings_with_ext, cache_validation=cache_validation
+    )
+    assert req_after_a3m != req_before
+
+    # 2. Auto-discovered sibling features/ (even without --msa-dir) must invalidate on edit
+    settings_auto = cache.ScoringSettings()
+    req_auto_before = cache.request_identity(
+        run_dir, csv_path, settings=settings_auto, cache_validation=cache_validation
+    )
+    assert str(sibling_feat.resolve()) in req_auto_before["external_inputs"]
+
+    st_feat = sibling_feat.stat()
+    sibling_feat.write_bytes(b"PAYLOAD_BBBB")
+    new_mtime_f = st_feat.st_mtime_ns if cache_validation == "content" else st_feat.st_mtime_ns + 2_000_000_000
+    os.utime(sibling_feat, ns=(st_feat.st_atime_ns, new_mtime_f))
+    assert sibling_feat.stat().st_size == st_feat.st_size
+    req_auto_after = cache.request_identity(
+        run_dir, csv_path, settings=settings_auto, cache_validation=cache_validation
+    )
+    assert req_auto_after != req_auto_before
+
+
+def test_cache_invalidates_when_external_scorer_selections_change(tmp_path: Path) -> None:
+    from alphajudge import cache
+    from alphajudge.parsers import AF2Parser, ParseOptions
+    from alphajudge.runner import _build_scoring_settings
+
+    run_dir = tmp_path / "run_ext_cache"
+    run_dir.mkdir()
+    (run_dir / "ranking_debug.json").write_text('{"order": ["model_1"]}')
+    csv_path = run_dir / "interfaces.csv"
+
+    # Dummy executables, Foldseek DB stub, and VoroIF bundle stubs
+    sc_v1 = tmp_path / "sc_v1"
+    sc_v2 = tmp_path / "sc_v2"
+    fs_v1 = tmp_path / "foldseek_v1"
+    fs_v2 = tmp_path / "foldseek_v2"
+    for exe in (sc_v1, sc_v2, fs_v1, fs_v2):
+        exe.write_text("#!/bin/sh\nexit 0\n")
+        exe.chmod(0o755)
+
+    fs_db_dir = tmp_path / "fs_db"
+    fs_db_dir.mkdir()
+    (fs_db_dir / "pdb.dbtype").write_bytes(b"\x00")
+
+    voro_v1 = tmp_path / "voroif_v1"
+    voro_v2 = tmp_path / "voroif_v2"
+    for vd in (voro_v1, voro_v2):
+        (vd / "statistical_data").mkdir(parents=True)
+        (vd / "trained_gnn_models" / "set1").mkdir(parents=True)
+        (vd / "voronota-js-fast-iface-data-graph-v2").write_text("#!/bin/sh\n")
+        (vd / "statistical_data" / "voromqalike_area_kbps_raw").write_text("name mean sd\n")
+
+    parser = AF2Parser()
+    opts = ParseOptions()
+    common = dict(
+        contact_thresh=8.0,
+        pae_filter=100.0,
+        models_to_analyse="best",
+        ipsae_pae_cutoff=10.0,
+        skip_biophysical_scores=False,
+        metascore_prior=0.01,
+        rate4site_mode="off",
+    )
+
+    # 1. --ccp4-sc-bin affects cache identity when sc_backend="ccp4", not under default scasa
+    s_scasa_1 = _build_scoring_settings(parser, opts, sc_backend="scasa", ccp4_sc_bin=sc_v1, **common)
+    s_scasa_2 = _build_scoring_settings(parser, opts, sc_backend="scasa", ccp4_sc_bin=sc_v2, **common)
+    assert s_scasa_1 == s_scasa_2
+    assert s_scasa_1.ccp4_sc_bin == ""
+
+    s_ccp4_1 = _build_scoring_settings(parser, opts, sc_backend="ccp4", ccp4_sc_bin=sc_v1, **common)
+    s_ccp4_2 = _build_scoring_settings(parser, opts, sc_backend="ccp4", ccp4_sc_bin=sc_v2, **common)
+    assert s_ccp4_1.ccp4_sc_bin == str(sc_v1.resolve())
+    assert s_ccp4_2.ccp4_sc_bin == str(sc_v2.resolve())
+    assert cache.request_identity(run_dir, csv_path, settings=s_ccp4_1) != cache.request_identity(
+        run_dir, csv_path, settings=s_ccp4_2
+    )
+
+    # 2. --foldseek-bin affects cache identity when --foldseek-pdb-db is enabled
+    s_fs_1 = _build_scoring_settings(
+        parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v1, **common
+    )
+    s_fs_2 = _build_scoring_settings(
+        parser, opts, foldseek_pdb_db=fs_db_dir / "pdb", foldseek_bin=fs_v2, **common
+    )
+    assert s_fs_1.foldseek_bin == str(fs_v1.resolve())
+    assert s_fs_2.foldseek_bin == str(fs_v2.resolve())
+    assert cache.request_identity(run_dir, csv_path, settings=s_fs_1) != cache.request_identity(
+        run_dir, csv_path, settings=s_fs_2
+    )
+
+    # 3. --voroif-dir affects cache identity when voroif_mode="on"
+    s_vo_1 = _build_scoring_settings(parser, opts, voroif_mode="on", voroif_dir=voro_v1, **common)
+    s_vo_2 = _build_scoring_settings(parser, opts, voroif_mode="on", voroif_dir=voro_v2, **common)
+    assert s_vo_1.voroif_dir == str(voro_v1.resolve())
+    assert s_vo_2.voroif_dir == str(voro_v2.resolve())
+    assert cache.request_identity(run_dir, csv_path, settings=s_vo_1) != cache.request_identity(
+        run_dir, csv_path, settings=s_vo_2
+    )

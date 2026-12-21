@@ -623,6 +623,123 @@ def _extract_name_tokens(run_name: str) -> list[str]:
     return tokens
 
 
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def list_external_msa_candidate_files(
+    run_dir: Path,
+    msa_dirs: Sequence[str | Path] = (),
+) -> list[Path]:
+    """
+    Enumerate external MSA files outside ``run_dir`` that ``discover_run_chain_msas``
+    may inspect (from explicit ``msa_dirs`` or auto-discovered sibling AlphaPulldown
+    ``features/`` directories) so cache provenance tracks external MSA edits.
+    """
+    try:
+        resolved_run = Path(run_dir).resolve()
+    except OSError:
+        resolved_run = Path(run_dir)
+
+    name_tokens = _extract_name_tokens(resolved_run.name)
+    candidates: list[Path] = []
+    seen_resolved: set[Path] = set()
+
+    def _add(path: Path) -> None:
+        try:
+            if not path.is_file():
+                return
+            rp = path.resolve()
+        except OSError:
+            return
+        if _is_within(rp, resolved_run) or rp in seen_resolved:
+            return
+        seen_resolved.add(rp)
+        candidates.append(rp)
+
+    explicit_roots: list[Path] = []
+    for extra in msa_dirs:
+        if not extra:
+            continue
+        try:
+            ep = Path(extra).expanduser().resolve()
+        except OSError:
+            continue
+        if not ep.exists():
+            continue
+        if ep not in explicit_roots:
+            explicit_roots.append(ep)
+        if ep.is_file():
+            _add(ep)
+            continue
+        if not ep.is_dir():
+            continue
+
+        # 1. AF3 *_data.json(.gz/.xz)
+        for jp in sorted(ep.glob("*data*.json*")):
+            if not jp.name.endswith(".meta.json"):
+                _add(jp)
+
+        # 2. A3M layouts (msas/<chain>/*.a3m*, msas/*.a3m*, top-level *.a3m*)
+        msas_root = ep / "msas"
+        if msas_root.is_dir():
+            for sub in sorted(msas_root.iterdir()):
+                if sub.is_dir():
+                    for a3m_p in sorted(sub.glob("*.a3m*")):
+                        _add(a3m_p)
+            for a3m_p in sorted(msas_root.glob("*.a3m*")):
+                _add(a3m_p)
+        for a3m_p in sorted(ep.glob("*.a3m*")):
+            _add(a3m_p)
+
+        # 3. Feature pickles (*.pkl*) matching pair-name tokens (plus bounded broad scan)
+        matched_pkls: list[Path] = []
+        seen_local: set[Path] = set()
+        for tok in name_tokens:
+            for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
+                exact = ep / f"{tok}{ext}"
+                if exact.is_file() and exact not in seen_local:
+                    matched_pkls.append(exact)
+                    seen_local.add(exact)
+            for pref in sorted(ep.glob(f"{tok}*.pkl*"))[:8]:
+                if pref.is_file() and not pref.name.startswith("result_") and pref not in seen_local:
+                    matched_pkls.append(pref)
+                    seen_local.add(pref)
+        if len(matched_pkls) < max(2, len(name_tokens)):
+            for pp in sorted(p for p in ep.glob("*.pkl*") if not p.name.startswith("result_"))[:64]:
+                if pp.is_file() and pp not in seen_local:
+                    matched_pkls.append(pp)
+                    seen_local.add(pp)
+        for pp in matched_pkls:
+            _add(pp)
+
+    # 4. Auto-discovered AlphaPulldown sibling features/ directories (token-matched only)
+    try:
+        for auto_feat in (resolved_run.parent.parent / "features", resolved_run.parent / "features"):
+            if not auto_feat.is_dir():
+                continue
+            resolved_feat = auto_feat.resolve()
+            if any(resolved_feat == r for r in explicit_roots):
+                continue
+            for tok in name_tokens:
+                for ext in (".pkl.xz", ".pkl.gz", ".pkl"):
+                    exact = resolved_feat / f"{tok}{ext}"
+                    if exact.is_file():
+                        _add(exact)
+                for pref in sorted(resolved_feat.glob(f"{tok}*.pkl*"))[:8]:
+                    if pref.is_file() and not pref.name.startswith("result_"):
+                        _add(pref)
+    except OSError:
+        pass
+
+    candidates.sort(key=lambda p: str(p))
+    return candidates
+
+
 def discover_run_chain_msas(
     run_dir: Path,
     chains: Sequence,

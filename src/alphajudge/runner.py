@@ -8,6 +8,7 @@ from functools import partial
 import logging
 import os
 from pathlib import Path
+import shutil
 
 from . import cache
 from .biophysics.conservation import (
@@ -20,7 +21,9 @@ from .biophysics.sc import ccp4_shape_complementarity
 from .complex import Complex
 from .confidence import IPTM_SCOPE_CHAIN_PAIR, IPTM_SCOPE_GLOBAL
 from .external_scores import (
+    resolve_foldseek_binary,
     resolve_foldseek_db_prefix,
+    resolve_voroif_app_dir,
     score_foldseek_multimer_interfaces,
     score_voroif_gnn_interfaces,
     voroif_runtime_available,
@@ -70,6 +73,19 @@ def _normalize_msa_dirs(msa_dirs: Sequence[str | Path] | None) -> tuple[str, ...
     return tuple(out)
 
 
+def _resolve_executable_identity(bin_spec: str | Path | None, *, default_name: str = "") -> str:
+    cand = str(bin_spec or default_name).strip()
+    if not cand:
+        return ""
+    p = Path(cand).expanduser()
+    if p.is_file():
+        return str(p.resolve())
+    found = shutil.which(cand)
+    if found:
+        return str(Path(found).resolve())
+    return cand
+
+
 def _build_scoring_settings(
     parser: BaseParser,
     options: ParseOptions,
@@ -81,16 +97,33 @@ def _build_scoring_settings(
     skip_biophysical_scores: bool,
     metascore_prior: float,
     sc_backend: str = "scasa",
+    ccp4_sc_bin: str | Path = "sc",
     msa_dirs: Sequence[str | Path] | None = None,
     rate4site_mode: str = "auto",
     rate4site_bin: str | Path | None = None,
     foldseek_pdb_db: str | Path | None = None,
+    foldseek_bin: str | Path | None = None,
     voroif_mode: str = "off",
     voroif_dir: str | Path | None = None,
 ) -> cache.ScoringSettings:
     r4s_resolved = resolve_rate4site_binaries(rate4site_bin, mode=rate4site_mode)
     r4s_str = str(r4s_resolved[0]) if r4s_resolved is not None else ""
     fs_str = str(resolve_foldseek_db_prefix(foldseek_pdb_db)) if foldseek_pdb_db else ""
+    if fs_str:
+        try:
+            fs_bin_str = str(resolve_foldseek_binary(foldseek_bin))
+        except FileNotFoundError:
+            fs_bin_str = _resolve_executable_identity(
+                foldseek_bin or os.environ.get("ALPHAJUDGE_FOLDSEEK_BIN"),
+                default_name="foldseek",
+            )
+    else:
+        fs_bin_str = ""
+    ccp4_sc_str = (
+        _resolve_executable_identity(ccp4_sc_bin, default_name="sc")
+        if sc_backend == "ccp4" and not skip_biophysical_scores
+        else ""
+    )
     norm_vmode = (voroif_mode or "off").strip().lower()
     if norm_vmode not in {"off", "auto", "on"}:
         raise ValueError(f"voroif_mode must be 'off', 'auto', or 'on', got {voroif_mode!r}")
@@ -99,6 +132,16 @@ def _build_scoring_settings(
         if norm_vmode == "on"
         else (norm_vmode == "auto" and parser.name == "boltz2" and voroif_runtime_available(voroif_dir))
     )
+    if voroif_on:
+        resolved_vo = resolve_voroif_app_dir(voroif_dir)
+        if resolved_vo is not None:
+            voroif_dir_str = str(resolved_vo)
+        elif voroif_dir:
+            voroif_dir_str = str(Path(voroif_dir).expanduser().resolve())
+        else:
+            voroif_dir_str = os.environ.get("ALPHAJUDGE_VOROIF_DIR", "").strip()
+    else:
+        voroif_dir_str = ""
     return cache.ScoringSettings(
         contact_thresh=contact_thresh,
         pae_filter=pae_filter,
@@ -112,6 +155,9 @@ def _build_scoring_settings(
         rate4site_bin=r4s_str,
         foldseek_pdb_db=fs_str,
         voroif_enabled=voroif_on,
+        ccp4_sc_bin=ccp4_sc_str,
+        foldseek_bin=fs_bin_str,
+        voroif_dir=voroif_dir_str,
     )
 
 
@@ -514,10 +560,12 @@ def process(
         skip_biophysical_scores=skip_biophysical_scores,
         metascore_prior=metascore_prior,
         sc_backend=sc_backend,
+        ccp4_sc_bin=ccp4_sc_bin,
         msa_dirs=msa_dirs,
         rate4site_mode=rate4site_mode,
         rate4site_bin=rate4site_bin,
         foldseek_pdb_db=foldseek_pdb_db,
+        foldseek_bin=foldseek_bin,
         voroif_mode=voroif_mode,
         voroif_dir=voroif_dir,
     )
@@ -631,10 +679,12 @@ def _process_one_run(
                 skip_biophysical_scores=skip_biophysical_scores,
                 metascore_prior=metascore_prior,
                 sc_backend=sc_backend,
+                ccp4_sc_bin=ccp4_sc_bin,
                 msa_dirs=msa_dirs,
                 rate4site_mode=rate4site_mode,
                 rate4site_bin=rate4site_bin,
                 foldseek_pdb_db=foldseek_pdb_db,
+                foldseek_bin=foldseek_bin,
                 voroif_mode=voroif_mode,
                 voroif_dir=voroif_dir,
             )
@@ -720,6 +770,7 @@ def _prebatch_external_scores(
     af2_structure: str,
     metascore_prior: float,
     sc_backend: str,
+    ccp4_sc_bin: str | Path,
     msa_dirs: Sequence[str | Path] | None,
     rate4site_mode: str,
     rate4site_bin: str | Path | None,
@@ -753,10 +804,12 @@ def _prebatch_external_scores(
                 skip_biophysical_scores=skip_biophysical_scores,
                 metascore_prior=metascore_prior,
                 sc_backend=sc_backend,
+                ccp4_sc_bin=ccp4_sc_bin,
                 msa_dirs=msa_dirs,
                 rate4site_mode=rate4site_mode,
                 rate4site_bin=rate4site_bin,
                 foldseek_pdb_db=foldseek_pdb_db,
+                foldseek_bin=foldseek_bin,
                 voroif_mode=voroif_mode,
                 voroif_dir=voroif_dir,
             )
@@ -871,6 +924,7 @@ def process_many(
             af2_structure=af2_structure,
             metascore_prior=metascore_prior,
             sc_backend=sc_backend,
+            ccp4_sc_bin=ccp4_sc_bin,
             msa_dirs=msa_dirs,
             rate4site_mode=rate4site_mode,
             rate4site_bin=rate4site_bin,

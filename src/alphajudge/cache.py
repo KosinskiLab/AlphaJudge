@@ -40,6 +40,9 @@ class ScoringSettings:
     rate4site_bin: str = ""
     foldseek_pdb_db: str = ""
     voroif_enabled: bool = False
+    ccp4_sc_bin: str = ""
+    foldseek_bin: str = ""
+    voroif_dir: str = ""
 
     def __post_init__(self) -> None:
         import math
@@ -126,12 +129,20 @@ def request_identity(
             inputs[str(path.relative_to(directory))] = (
                 file_digest(path) if cache_validation == "content" else file_fingerprint(path)
             )
+    from .biophysics.conservation import list_external_msa_candidate_files
+
+    external_inputs = {}
+    for ext_path in list_external_msa_candidate_files(directory, settings.msa_dirs):
+        external_inputs[str(ext_path)] = (
+            file_digest(ext_path) if cache_validation == "content" else file_fingerprint(ext_path)
+        )
     return {
         "schema": SCHEMA_VERSION,
         "directory": str(directory.resolve()),
         "cache_validation": cache_validation,
         "settings": json.loads(json.dumps(asdict(settings))),
         "inputs": inputs,
+        "external_inputs": external_inputs,
         "software": software_identity(),
     }
 
