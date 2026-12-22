@@ -5,7 +5,7 @@ import csv
 import logging
 import re
 import numpy as np
-from . import BaseParser, ParseOptions, Run
+from .base import BaseParser, ParseOptions, Run
 from ..confidence import SCOPE_INCLUDES_EXCLUDED_TOKENS, SCOPE_SCORED_RESIDUES, Confidence
 from ..geometry import is_pae_token_residue
 
@@ -118,9 +118,28 @@ class AF3Parser(BaseParser):
                 global_confidence_scope=global_scope,
                 source_backend="af3",
             )
-        return Run(order=order, source="af3", load_model=load_model, structure_files=structure_files)
+        n_distinct_seeds, best_per_seed = self._best_models_per_seed(order)
+        return Run(
+            order=order,
+            source="af3",
+            load_model=load_model,
+            structure_files=structure_files,
+            n_distinct_seeds=n_distinct_seeds,
+            best_per_seed=best_per_seed,
+        )
 
     # ---- AF3-specific helpers ----
+    @staticmethod
+    def _best_models_per_seed(order: list[str]) -> tuple[int, list[str]]:
+        """Return ``(n_distinct_seeds, best_per_seed)`` in seed ranking order."""
+        best_per_seed: list[str] = []
+        seen_seeds: set[str] = set()
+        for model in order:
+            seed_key = model.rsplit("_sample-", 1)[0] if "_sample-" in model else model
+            if seed_key not in seen_seeds:
+                seen_seeds.add(seed_key)
+                best_per_seed.append(model)
+        return len(best_per_seed), best_per_seed
     @staticmethod
     def _ranking_scores_file(d: Path) -> Path | None:
         plain = d / "ranking_scores.csv"

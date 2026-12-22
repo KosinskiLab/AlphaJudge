@@ -4,7 +4,7 @@ import pickle
 import re
 from pathlib import Path
 import numpy as np
-from . import BaseParser, ParseOptions, Run
+from .base import BaseParser, ParseOptions, Run
 from ..confidence import Confidence, validate_pae
 from ..biophysics.conservation import safe_pickle_load
 from ..contact_probs import (
@@ -59,12 +59,24 @@ class AF2Parser(BaseParser):
             max_pae = float(np.max(pae)) if pae.size else float("nan")
             contact_probs = self._contact_probs_from_result(result, result_path, pae.shape)
 
-            # AF2 rankings
-            is_multimer = "iptm+ptm" in rj or "iptm" in rj or "iptm" in result
+            # AF2 rankings (with optional confidence_<model>.json fallback when pickle is absent/stubbed)
+            conf_json = self._load_confidence_json(d, model) if not result else {}
+            is_multimer = (
+                "iptm+ptm" in rj
+                or "iptm" in rj
+                or "iptm" in result
+                or "iptm" in conf_json
+                or "iptm+ptm" in conf_json
+            )
 
             def score(name):
                 value = self._safe_float(rj.get(name, {}).get(model))
-                return value if value is not None else self._safe_float(result.get(name))
+                if value is not None:
+                    return value
+                value = self._safe_float(result.get(name))
+                if value is not None:
+                    return value
+                return self._safe_float(conf_json.get(name))
 
             if is_multimer:
                 iptm, ptm, iptm_ptm = score("iptm"), score("ptm"), score("iptm+ptm")
@@ -80,6 +92,15 @@ class AF2Parser(BaseParser):
                 iptm_ptm = conf = ptm
 
             plddt = self._plddt(chains, rim)
+            if (not plddt or all(np.isnan(v) for v in plddt)) and isinstance(
+                conf_json.get("confidenceScore"), list
+            ):
+                raw_cs = conf_json["confidenceScore"]
+                if len(raw_cs) == len(rim):
+                    try:
+                        plddt = [float(v) for v in raw_cs]
+                    except (TypeError, ValueError):
+                        pass
             return struct, Confidence(
                 pae_matrix=pae, max_pae=max_pae,
                 iptm=iptm, ptm=ptm, iptm_ptm=iptm_ptm, confidence_score=conf,
@@ -163,6 +184,26 @@ class AF2Parser(BaseParser):
         return contact_probs
 
     @classmethod
+    def _load_confidence_json(cls, d: Path, model: str) -> dict:
+        conf_base = d / f"confidence_{model}.json"
+        target = cls._first_existing(
+            [conf_base.with_name(conf_base.name + s) for s in ("", ".xz", ".gz")]
+        )
+        if target is None:
+            return {}
+        try:
+            if target.stat().st_size == 0:
+                return {}
+        except OSError:
+            return {}
+        try:
+            payload = cls._read_json(target, required=False)
+        except ValueError as exc:
+            logger.warning("could not read AF2 confidence JSON %s: %s", target, exc)
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @classmethod
     def _find_result_pkl(cls, d: Path, model: str) -> Path | None:
         stems = [
             d / f"result_{model}.pkl",
@@ -173,7 +214,27 @@ class AF2Parser(BaseParser):
             stem.with_name(stem.name + suffix) for stem in stems for suffix in ("", ".gz", ".xz")
         ]
         pattern = re.compile(r"(?:^|[_\-.])" + re.escape(model) + r"(?:$|[_\-.])")
-        candidates.extend(p for p in sorted(d.glob("result*.pkl*")) if pattern.search(p.name))
+        candidates.extend(
+            p
+            for p in sorted(d.glob("result*.pkl*"))
+            if not p.name.endswith(".meta.json") and pattern.search(p.name)
+        )
         if (d / model).is_dir():
-            candidates.extend(sorted((d / model).glob("result*.pkl*")))
-        return cls._first_existing(candidates)
+            candidates.extend(
+                p
+                for p in sorted((d / model).glob("result*.pkl*"))
+                if not p.name.endswith(".meta.json")
+            )
+        seen: set[Path] = set()
+        for p in candidates:
+            if p in seen:
+                continue
+            seen.add(p)
+            try:
+                # Silently skip 0-byte Snakemake/AlphaPulldown sentinel stubs so they
+                # never spam warnings or shadow valid .pkl.gz/.pkl.xz or JSON fallbacks.
+                if p.is_file() and p.stat().st_size > 0:
+                    return p
+            except OSError:
+                continue
+        return None
