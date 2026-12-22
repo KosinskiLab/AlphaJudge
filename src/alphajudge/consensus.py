@@ -1435,6 +1435,32 @@ def _resolve_row_structure_path(row: Mapping[str, Any]) -> Path | None:
     return p
 
 
+def _resolve_interface_token_pair(
+    ordered_tokens: tuple[str, ...],
+    slot_key: str,
+    iface_label: str,
+) -> tuple[str, str] | None:
+    """Map a positional slot ('0_2') or simple chain pair ('A_C') onto sorted subunit tokens."""
+    n_tok = len(ordered_tokens)
+    if n_tok < 2:
+        return None
+    if n_tok == 2:
+        return tuple(sorted((ordered_tokens[0], ordered_tokens[1])))  # type: ignore[return-value]
+    parts = [p.strip() for p in slot_key.split("_") if p.strip()]
+    if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+        i, j = int(parts[0]), int(parts[1])
+        if 0 <= i < n_tok and 0 <= j < n_tok and i != j:
+            return tuple(sorted((ordered_tokens[i], ordered_tokens[j])))  # type: ignore[return-value]
+    lparts = [p.strip() for p in (iface_label or slot_key).split("_") if p.strip()]
+    if len(lparts) == 2 and len(lparts[0]) == 1 and len(lparts[1]) == 1:
+        c0, c1 = lparts[0].upper(), lparts[1].upper()
+        if "A" <= c0 <= "Z" and "A" <= c1 <= "Z":
+            i, j = ord(c0) - ord("A"), ord(c1) - ord("A")
+            if 0 <= i < n_tok and 0 <= j < n_tok and i != j:
+                return tuple(sorted((ordered_tokens[i], ordered_tokens[j])))  # type: ignore[return-value]
+    return None
+
+
 @dataclass
 class _SummarizedRunEntry:
     canon_tokens: tuple[str, ...]
@@ -1447,6 +1473,8 @@ class _SummarizedRunEntry:
     posterior: float
     structure_path: Path | None
     zero_contacts: bool
+    ordered_tokens: tuple[str, ...] = ()
+    iface_token_pair: tuple[str, str] | None = None
 
 
 def _collapse_side_rows(
@@ -1567,6 +1595,8 @@ def _collapse_side_rows(
                 fallback_p = _extract_row_metric(best_row, None, _POSTERIOR_COLUMN_CANDIDATES)
                 side_post = _shift_posterior_to_prior(fallback_p, row_prior, target_prior)
 
+        ord_toks = canonicalize_job_id(raw_job, sort_tokens=False)
+        tok_pair = _resolve_interface_token_pair(ord_toks, slot_key, iface_label)
         summarized[(canon, slot_key)] = _SummarizedRunEntry(
             canon_tokens=canon,
             slot_key=slot_key,
@@ -1578,6 +1608,8 @@ def _collapse_side_rows(
             posterior=side_post,
             structure_path=struct_path,
             zero_contacts=zero_contacts,
+            ordered_tokens=ord_toks,
+            iface_token_pair=tok_pair,
         )
     return summarized
 
@@ -1622,21 +1654,33 @@ def pair_consensus_summaries(
         right_by_canon.setdefault(rk[0], []).append(rk)
 
     for lk, l_entry in left_map.items():
-        if lk in right_map:
+        is_binary = len(lk[0]) <= 2
+        if is_binary and lk in right_map and lk not in matched_right:
             paired_keys.append((lk, lk))
             matched_right.add(lk)
             continue
         cands = [rk for rk in right_by_canon.get(lk[0], ()) if rk not in matched_right]
-        if len(cands) == 1 and len(lk[0]) <= 2:
+        if is_binary and len(cands) == 1:
             paired_keys.append((lk, cands[0]))
             matched_right.add(cands[0])
             continue
+
+        # >= 3-chain oligomers: validate chain-pair identity (via 3D sequence alignment when
+        # structures exist, and/or mapped subunit token pairs) before trusting positional slots.
         best_rk = None
         best_j = -1.0
+        have_both_structs = False
         if cands and l_entry.structure_path is not None:
             for rk in cands:
                 r_entry = right_map[rk]
                 if r_entry.structure_path is None:
+                    continue
+                have_both_structs = True
+                if (
+                    l_entry.iface_token_pair is not None
+                    and r_entry.iface_token_pair is not None
+                    and l_entry.iface_token_pair != r_entry.iface_token_pair
+                ):
                     continue
                 jv = structure_contact_jaccard(
                     l_entry.structure_path,
@@ -1644,9 +1688,37 @@ def pair_consensus_summaries(
                     chains_1=l_entry.interface_label or None,
                     chains_2=r_entry.interface_label or None,
                 )
-                if math.isfinite(jv) and jv > best_j:
-                    best_j = jv
-                    best_rk = rk
+                if math.isfinite(jv):
+                    # Prefer exact positional match on ties when ordered_tokens also match
+                    tie_bonus = (
+                        1e-6
+                        if (rk == lk and l_entry.ordered_tokens == r_entry.ordered_tokens)
+                        else 0.0
+                    )
+                    if jv + tie_bonus > best_j:
+                        best_j = jv + tie_bonus
+                        best_rk = rk
+
+        if best_rk is None and not have_both_structs and cands:
+            if l_entry.iface_token_pair is not None:
+                tok_matches = [
+                    rk for rk in cands if right_map[rk].iface_token_pair == l_entry.iface_token_pair
+                ]
+                if len(tok_matches) == 1:
+                    best_rk = tok_matches[0]
+                elif (
+                    lk in tok_matches
+                    and l_entry.ordered_tokens
+                    and l_entry.ordered_tokens == right_map[lk].ordered_tokens
+                ):
+                    best_rk = lk
+            elif (
+                lk in cands
+                and l_entry.ordered_tokens
+                and l_entry.ordered_tokens == right_map[lk].ordered_tokens
+            ):
+                best_rk = lk
+
         if best_rk is not None:
             paired_keys.append((lk, best_rk))
             matched_right.add(best_rk)

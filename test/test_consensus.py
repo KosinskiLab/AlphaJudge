@@ -528,3 +528,48 @@ def test_modified_ptm_residues_and_row_dict_followup_selection() -> None:
     score_map = {"hit_top": 0.96, "hit_mid": 0.28, "dead_neg": 0.04}
     assert select_adaptive_followup(score_map, low_cutoff=0.18) == ["hit_top", "hit_mid"]
 
+
+
+def test_permuted_heterotrimer_interface_slot_validation() -> None:
+    """Verify >=3-chain complexes with permuted chain order do not blindly pair positional slots."""
+    # Primary: P1+P2+P3 -> slot 0_2 is P1-P3 (score 0.90), slot 1_2 is P2-P3 (score 0.10)
+    primary = [
+        {
+            "jobs": "P11111+P22222+P33333",
+            "interface_slot": "0_2",
+            "interface": "A_C",
+            "interface_meta_score_v4_run_mean": "0.90",
+            "interface_meta_posterior_v4_run": "0.80",
+        },
+        {
+            "jobs": "P11111+P22222+P33333",
+            "interface_slot": "1_2",
+            "interface": "B_C",
+            "interface_meta_score_v4_run_mean": "0.10",
+            "interface_meta_posterior_v4_run": "0.005",
+        },
+    ]
+    # Partner: P2+P1+P3 -> slot 0_2 is P2-P3 (score 0.20), slot 1_2 is P1-P3 (score 0.80)
+    partner = [
+        {
+            "jobs": "p22222_and_p11111_and_p33333",
+            "interface_slot": "0_2",
+            "interface": "A_C",
+            "interface_meta_score_v4_run_mean": "0.20",
+            "interface_meta_posterior_v4_run": "0.01",
+        },
+        {
+            "jobs": "p22222_and_p11111_and_p33333",
+            "interface_slot": "1_2",
+            "interface": "B_C",
+            "interface_meta_score_v4_run_mean": "0.80",
+            "interface_meta_posterior_v4_run": "0.70",
+        },
+    ]
+    paired = pair_consensus_summaries(primary, partner, compute_jaccard=False)
+    assert len(paired) == 2
+    by_slot = {r["interface_slot"]: r for r in paired}
+    # Primary slot 0_2 (P1-P3, 0.90) must pair with partner slot 1_2 (P1-P3, 0.80) -> mean 0.85!
+    assert float(by_slot["0_2"]["consensus_meta_score_v4"]) == pytest.approx(0.85)
+    # Primary slot 1_2 (P2-P3, 0.10) must pair with partner slot 0_2 (P2-P3, 0.20) -> mean 0.15!
+    assert float(by_slot["1_2"]["consensus_meta_score_v4"]) == pytest.approx(0.15)
